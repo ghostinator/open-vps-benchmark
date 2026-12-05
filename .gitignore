@@ -4,6 +4,7 @@ __pycache__/
 *.pyc
 *.json
 !.example.json
+!api/web/names.json
 .pytest_cache/
 backups/
 *.dump
