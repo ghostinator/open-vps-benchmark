@@ -1,0 +1,420 @@
+"""Real PostgreSQL tests through the least-privilege roles. Run with scripts/test.sh.
+
+Requires a DISPOSABLE cluster (roles are cluster-wide): OVB_TEST_DISPOSABLE_PG=1 plus PGHOST/PGUSER of a superuser.
+"""
+import base64, json, os, pathlib, socket, subprocess, sys, tempfile, time, unittest, uuid, urllib.request
+from unittest import mock
+
+import psycopg
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from fastapi.testclient import TestClient
+
+from api import mail, postal, worker
+from api.app import app
+from tests.sample import result
+from tests.test_postal import ENV
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+ENABLED = os.getenv('OVB_TEST_DISPOSABLE_PG') == '1'
+
+
+def psql(database, *args, text=None):
+    return subprocess.run(['psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-d', database, *args], input=text,
+                          capture_output=True, text=True, check=True).stdout
+
+
+def migrate(database):
+    subprocess.run(['sh', str(ROOT / 'scripts' / 'init-db.sh')], check=True, capture_output=True,
+                   env={**os.environ, 'PSQL': f'psql -d {database}'})
+
+
+def url(database, role):
+    return psycopg.conninfo.make_conninfo(dbname=database, user=role)
+
+
+@unittest.skipUnless(ENABLED, 'set OVB_TEST_DISPOSABLE_PG=1 (see scripts/test.sh)')
+class Integration(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.name = 'ovb_test_' + uuid.uuid4().hex[:8]
+        psql('postgres', '-c', f'CREATE DATABASE {cls.name}')
+        migrate(cls.name)
+        psql(cls.name, '-c', 'ALTER ROLE ovb_api LOGIN; ALTER ROLE ovb_worker LOGIN')
+        cls.env = mock.patch.dict(os.environ, {**ENV, 'DATABASE_URL': url(cls.name, 'ovb_api'), 'EMAIL_ENABLED': '0'})
+        cls.env.start()
+        cls.client = TestClient(app)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.env.stop()
+        psql('postgres', '-c', f'DROP DATABASE {cls.name} WITH (FORCE)')
+
+    def setUp(self):
+        self.sql('TRUNCATE benchmark_runs, email_suppressions, email_rate_events, audit_events CASCADE')
+
+    # helpers -----------------------------------------------------------------------------------
+    def sql(self, statement, params=()):
+        with psycopg.connect(url(self.name, os.getenv('PGUSER')), autocommit=True) as conn:
+            cursor = conn.execute(statement, params or None)
+            return cursor.fetchall() if cursor.description else None
+
+    def count(self, table):
+        return self.sql(f'SELECT count(*) FROM {table}')[0][0]
+
+    def upload(self, data=None, **extra):
+        reply = self.client.post('/api/v1/submissions', json={'result': data or result(), 'upload_consent': True,
+                                                             'policy_version': 'v1', **extra})
+        self.assertEqual(reply.status_code, 201, reply.text)
+        body = reply.json()
+        return body['id'], {'Authorization': 'Bearer ' + body['management_token']}
+
+    def publish(self, sid, auth):
+        reply = self.client.post(f'/api/v1/submissions/{sid}/publish', headers=auth, json={'publish_consent': True, 'policy_version': 'v1'})
+        self.assertEqual(reply.status_code, 200, reply.text)
+        return reply.json()['public_id']
+
+    # authorization, privacy, deletion ----------------------------------------------------------
+    def test_ready(self):
+        self.assertEqual(self.client.get('/readyz').status_code, 200)
+
+    def test_private_by_default_and_uniform_denial(self):
+        sid, auth = self.upload()
+        other, other_auth = self.upload()
+        self.assertEqual(self.client.get(f'/api/v1/submissions/{sid}', headers=auth).json()['provider'], 'ExampleHost')
+        missing = str(uuid.uuid4())
+        replies = [self.client.get(f'/api/v1/submissions/{sid}'), self.client.get(f'/api/v1/submissions/{sid}', headers=other_auth),
+                   self.client.get(f'/api/v1/submissions/{missing}', headers=auth), self.client.get('/api/v1/submissions/zzz', headers=auth),
+                   self.client.get(f'/api/v1/submissions/{sid}', headers={'Authorization': auth['Authorization'][7:]})]
+        self.assertEqual({(r.status_code, r.text) for r in replies}, {(404, '{"detail":"Not found"}')})
+        for method, suffix, body in (('delete', '', None), ('post', '/unpublish', None), ('post', '/email/withdraw', None),
+                                     ('post', '/publish', {'publish_consent': True, 'policy_version': 'v1'})):
+            reply = self.client.request(method, f'/api/v1/submissions/{sid}{suffix}', headers=other_auth, json=body)
+            self.assertEqual(reply.status_code, 404, suffix)
+        self.assertEqual(self.client.get('/api/v1/public').json(), [])
+        self.assertEqual(self.count('submissions'), 2)
+
+    def test_publication_lifecycle(self):
+        sid, auth = self.upload()
+        refused = self.client.post(f'/api/v1/submissions/{sid}/publish', headers=auth, json={'publish_consent': False, 'policy_version': 'v1'})
+        self.assertEqual(refused.status_code, 400)
+        pid = self.publish(sid, auth)
+        self.assertNotEqual(pid, sid)
+        public = self.client.get(f'/api/v1/public/{pid}')
+        self.assertEqual(public.status_code, 200)
+        self.assertNotIn('SECRET', public.text)
+        self.assertNotIn(sid, self.client.get('/api/v1/leaderboard').text)
+        self.assertEqual(self.client.get(f'/api/v1/public/{sid}').status_code, 404)
+        self.client.post(f'/api/v1/submissions/{sid}/unpublish', headers=auth)
+        self.assertEqual(self.client.get(f'/api/v1/public/{pid}').status_code, 404)
+        self.assertEqual(self.sql('SELECT sanitized_data FROM publications')[0][0], {})
+        self.assertEqual(self.publish(sid, auth), pid)
+
+    def test_view_requires_latest_consent(self):
+        sid, auth = self.upload()
+        pid = self.publish(sid, auth)
+        self.sql("INSERT INTO consents(submission_id,purpose,decision,policy_version) VALUES(%s,'publication',false,'v1')", (sid,))
+        self.assertEqual(self.client.get(f'/api/v1/public/{pid}').status_code, 404)
+
+    def test_delete_removes_every_trace_of_the_result(self):
+        sid, auth = self.upload()
+        pid = self.publish(sid, auth)
+        self.assertEqual(self.client.delete(f'/api/v1/submissions/{sid}', headers=auth).status_code, 200)
+        for table in ('benchmark_runs', 'submissions', 'consents', 'publications', 'email_deliveries'):
+            self.assertEqual(self.count(table), 0, table)
+        self.assertEqual(self.client.get(f'/api/v1/public/{pid}').status_code, 404)
+        self.assertEqual(self.sql("SELECT count(*) FROM audit_events WHERE action='delete'")[0][0], 1)
+
+    def test_upload_retry_is_idempotent(self):
+        token = 'a' * 43
+        first, _ = self.upload(management_token=token)
+        self.assertEqual(self.upload(management_token=token)[0], first)
+        clash = self.client.post('/api/v1/submissions', json={'result': result(5), 'upload_consent': True, 'policy_version': 'v1', 'management_token': token})
+        self.assertEqual(clash.status_code, 409)
+        self.assertEqual(self.count('benchmark_runs'), 1)
+
+    # validation --------------------------------------------------------------------------------
+    def rejected(self, mutate):
+        data = result()
+        mutate(data)
+        raw = json.dumps({'result': data, 'upload_consent': True, 'policy_version': 'v1'})
+        return self.client.post('/api/v1/submissions', content=raw, headers={'Content-Type': 'application/json'})
+
+    def test_invalid_results_are_422_and_store_nothing(self):
+        cases = {
+            'unknown field': lambda d: d.update(extra=1),
+            'unknown metric': lambda d: d['metrics'].update(evil={'status': 'ok'}),
+            'unknown value': lambda d: d['metrics']['cpu_openssl_aes256gcm']['values'].update(x=1),
+            'wrong method': lambda d: d['metrics']['cpu_openssl_aes256gcm'].update(method='mine-v9'),
+            'negative': lambda d: d['metrics']['cpu_openssl_aes256gcm']['values'].update(bytes_per_second=-1),
+            'nan': lambda d: d['metrics']['yabs']['data'].update(x=float('nan')),
+            'infinity': lambda d: d.update(duration_seconds=float('inf')),
+            'markup': lambda d: d.update(provider='<script>'),
+            'nul': lambda d: d['metrics']['yabs']['data'].update(x='\x00'),
+            'surrogate': lambda d: d['metrics']['yabs']['data'].update(x='\ud800'),
+            'data elsewhere': lambda d: d['metrics']['network_dns'].update(data={'a': 1}),
+            'old schema': lambda d: d.update(schema_version='0.2.0'),
+        }
+        for label, mutate in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self.rejected(mutate).status_code, 422)
+        self.assertEqual(self.count('benchmark_runs'), 0)
+
+    def test_hostile_bodies(self):
+        headers = {'Content-Type': 'application/json'}
+        chunks = (b'x' * 65536 for _ in range(8))  # chunked: no Content-Length to trust
+        self.assertEqual(self.client.post('/api/v1/submissions', content=chunks, headers=headers).status_code, 413)
+        deep = b'{"result":' + b'[' * 100000 + b']' * 100000 + b'}'
+        self.assertIn(self.client.post('/api/v1/submissions', content=deep, headers=headers).status_code, (400, 422))
+        reply = self.client.post('/api/v1/submissions', content=b'{"result":1,"upload_consent":"SECRETVALUE"}', headers=headers)
+        self.assertEqual(reply.status_code, 422)
+        self.assertNotIn('SECRETVALUE', reply.text)
+
+    # database roles ----------------------------------------------------------------------------
+    def test_roles_are_least_privilege(self):
+        denied = {
+            'ovb_api': ['SELECT * FROM submissions', 'SELECT * FROM benchmark_runs', 'DELETE FROM publications',
+                        'SELECT * FROM email_deliveries', 'SELECT * FROM ovb_claim_email()', 'SELECT ovb_purge()',
+                        "SELECT ovb_auth(gen_random_uuid(),'x')", 'CREATE TABLE x(y int)', 'CREATE TEMP TABLE x(y int)'],
+            'ovb_worker': ['SELECT * FROM email_deliveries', "SELECT ovb_delete(gen_random_uuid(),'x')",
+                           "SELECT ovb_create_submission('x','{}','v1')", 'SELECT * FROM public_results'],
+        }
+        for role, statements in denied.items():
+            for statement in statements:
+                with self.subTest(f'{role}: {statement}'), psycopg.connect(url(self.name, role)) as conn:
+                    self.assertRaises(psycopg.errors.InsufficientPrivilege, conn.execute, statement)
+        unsafe = self.sql("SELECT proname FROM pg_proc WHERE proname LIKE 'ovb\\_%' AND (NOT prosecdef OR proconfig IS NULL "
+                          "OR has_function_privilege('public', oid, 'execute') OR pg_get_userbyid(proowner)<>'ovb_owner')")
+        self.assertEqual(unsafe, [])
+
+    # public queries ----------------------------------------------------------------------------
+    def test_leaderboard_history_compare_export(self):
+        ids = []
+        for value, profile, provider in ((100, 'quick', 'Alpha'), (300, 'quick', '+Beta'), (900, 'standard', 'Alpha')):
+            ids.append(self.publish(*self.upload(result(value, profile, provider))))
+        query = '/api/v1/leaderboard?metric=cpu_openssl_aes256gcm.bytes_per_second&profile=quick'
+        board = self.client.get(query).json()
+        self.assertEqual([e['value'] for e in board['entries']], [300, 100])
+        self.assertEqual([e['value'] for e in self.client.get(query + '&provider=alpha').json()['entries']], [100])
+        history = self.client.get(query.replace('leaderboard', 'history')).json()
+        self.assertEqual((history['points'][0]['count'], history['points'][0]['median']), (2, 200))
+        self.assertEqual(len(self.client.get(f'/api/v1/compare?id={ids[0]}&id={ids[2]}').json()), 2)
+        self.assertEqual(self.client.get(f'/api/v1/compare?id={ids[0]}&id={uuid.uuid4()}').status_code, 404)
+        self.assertIn(",'+Beta,", self.client.get('/api/v1/export.csv').text)
+        for bad in ('metric=cpu_python_sha256.iterations_per_second&profile=quick', 'metric=nope&profile=quick',
+                    "metric=cpu_zlib.bytes_per_second'--&profile=quick", 'metric=cpu_zlib.bytes_per_second', 'limit=1000'):
+            self.assertEqual(self.client.get('/api/v1/leaderboard?' + bad).status_code, 422, bad)
+
+    def test_web_and_headers(self):
+        page = self.client.get('/')
+        self.assertIn("default-src 'self'", page.headers['content-security-policy'])
+        self.assertEqual(self.client.get('/static/app.js').status_code, 200)
+        self.assertEqual(self.client.get('/static/../app.py').status_code, 404)
+        self.assertEqual(self.client.get('/redoc').status_code, 404)
+        self.assertEqual(self.client.get('/docs').status_code, 404)
+
+    # e-mail ------------------------------------------------------------------------------------
+    def enabled(self):
+        return mock.patch.dict(os.environ, {'EMAIL_ENABLED': '1'})
+
+    def request_mail(self, sid, auth, address='person@example.com', consent=True):
+        return self.client.post(f'/api/v1/submissions/{sid}/email', headers=auth,
+                                json={'recipient': address, 'email_consent': consent, 'policy_version': 'v1'})
+
+    def drain(self, error=None):
+        sent = []
+
+        def send(recipient, subject, body, tag=None):
+            sent.append((recipient, body, tag))
+            if error:
+                raise error
+            return {'message_id': 'm-1'}
+
+        with psycopg.connect(url(self.name, 'ovb_worker'), autocommit=True) as conn:
+            while worker.process_one(conn, send):
+                pass
+        return sent
+
+    @staticmethod
+    def link(body, kind):
+        return body.split(f'/#/{kind}/')[1].split()[0]
+
+    def states(self):
+        return sorted(self.sql('SELECT kind,state,recipient_ciphertext IS NULL FROM email_deliveries'))
+
+    def test_email_disabled_by_default(self):
+        sid, auth = self.upload()
+        self.assertEqual(self.request_mail(sid, auth).status_code, 501)
+        self.assertEqual(self.count('email_deliveries'), 0)
+
+    def test_email_double_opt_in_flow(self):
+        sid, auth = self.upload()
+        with self.enabled():
+            self.assertEqual(self.request_mail(sid, {'Authorization': 'Bearer nope'}, consent=False).status_code, 404)
+            self.assertEqual(self.request_mail(sid, auth, consent=False).status_code, 400)
+            self.assertEqual(self.request_mail(sid, auth, 'bad').status_code, 422)
+            self.assertEqual(self.request_mail(sid, auth).status_code, 202)
+            self.assertNotIn(b'person', bytes(self.sql('SELECT recipient_ciphertext FROM email_deliveries LIMIT 1')[0][0]))
+            first = self.drain()
+            self.assertEqual(len(first), 1)  # only the confirmation; the report waits
+            token = self.link(first[0][1], 'verify')
+            self.assertEqual(self.client.post('/api/v1/email/verify', json={'token': token + 'x'}).status_code, 404)
+            self.assertEqual(self.client.post('/api/v1/email/verify', json={'token': token}).status_code, 200)
+            self.assertEqual(self.client.post('/api/v1/email/verify', json={'token': token}).status_code, 410)
+            second = self.drain()
+            self.assertEqual((len(second), second[0][0]), (1, 'person@example.com'))
+            self.assertIn('cpu_openssl_aes256gcm', second[0][1])
+            self.assertEqual(self.states(), [('report', 'accepted', True), ('verify', 'accepted', True)])
+            self.assertEqual(self.drain(), [])
+
+    def test_ambiguous_send_is_never_repeated(self):
+        sid, auth = self.upload()
+        with self.enabled():
+            self.request_mail(sid, auth)
+            self.assertEqual(len(self.drain(postal.PostalError('unknown', 'timeout'))), 1)
+            self.assertEqual(self.drain(), [])
+        self.assertIn(('verify', 'unknown', True), self.states())
+
+    def test_unsent_failure_backs_off_and_gives_up(self):
+        sid, auth = self.upload()
+        with self.enabled():
+            self.request_mail(sid, auth)
+            for _ in range(5):
+                self.assertEqual(len(self.drain(postal.PostalError('retry', 'refused'))), 1)
+                self.assertEqual(self.drain(), [])  # waits for available_at
+                self.sql('UPDATE email_deliveries SET available_at=now()')
+        self.assertIn(('verify', 'failed', True), self.states())
+
+    def test_crashed_worker_job_becomes_unknown(self):
+        sid, auth = self.upload()
+        with self.enabled():
+            self.request_mail(sid, auth)
+            self.sql("UPDATE email_deliveries SET state='sending', updated_at=now()-interval '1 hour' WHERE kind='verify'")
+            self.assertEqual(self.drain(), [])
+        self.assertIn(('verify', 'unknown', True), self.states())
+
+    def test_concurrent_workers_do_not_share_a_job(self):
+        sid, auth = self.upload()
+        with self.enabled():
+            self.request_mail(sid, auth)
+        with psycopg.connect(url(self.name, 'ovb_worker')) as first, psycopg.connect(url(self.name, 'ovb_worker')) as second:
+            self.assertIsNotNone(first.execute('SELECT * FROM ovb_claim_email()').fetchone())
+            self.assertIsNone(second.execute('SELECT * FROM ovb_claim_email()').fetchone())
+
+    def test_withdrawal_and_unsubscribe_stop_mail(self):
+        sid, auth = self.upload()
+        with self.enabled():
+            self.request_mail(sid, auth)
+            self.client.post(f'/api/v1/submissions/{sid}/email/withdraw', headers=auth)
+            self.assertEqual(self.drain(), [])
+            self.request_mail(sid, auth, 'two@example.com')
+            token = self.link(self.drain()[0][1], 'unsubscribe')
+            self.assertEqual(self.client.post('/api/v1/email/unsubscribe', json={'token': token}).status_code, 200)
+            before = self.count('email_deliveries')
+            self.assertEqual(self.request_mail(sid, auth, 'TWO@example.com').status_code, 202)  # indistinguishable
+            self.assertEqual(self.count('email_deliveries'), before)
+
+    def test_rate_limits_survive_deletion(self):
+        with self.enabled():
+            for _ in range(5):
+                sid, auth = self.upload()
+                self.assertEqual(self.request_mail(sid, auth, 'victim@example.com').status_code, 202)
+                self.assertLessEqual(len(self.drain()), 1)
+                self.client.delete(f'/api/v1/submissions/{sid}', headers=auth)
+            self.assertEqual(self.count('email_rate_events'), 3)
+            sid, auth = self.upload()
+            codes = [self.request_mail(sid, auth, f'n{i}@example.com').status_code for i in range(4)]
+            self.assertEqual(codes, [202, 202, 202, 429])
+            with mock.patch.dict(os.environ, {'EMAIL_DAILY_CAP': '1'}):
+                self.assertEqual(self.request_mail(*self.upload(), 'z@example.com').status_code, 429)
+
+    def test_purge_wipes_expired_addresses(self):
+        sid, auth = self.upload()
+        with self.enabled():
+            self.request_mail(sid, auth)
+        self.sql("UPDATE email_deliveries SET created_at=now()-interval '8 days'")
+        with psycopg.connect(url(self.name, 'ovb_worker')) as conn:
+            conn.execute('SELECT ovb_purge()')
+        self.assertEqual(self.states(), [('report', 'cancelled', True), ('verify', 'cancelled', True)])
+
+    def test_signed_webhooks(self):
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        public = base64.b64encode(key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)).decode()
+        sid, auth = self.upload()
+        with self.enabled():
+            self.request_mail(sid, auth)
+            tag = self.drain(postal.PostalError('unknown', 'timeout'))[0][2]
+
+        def post(event, message_key, stamp=None, signature=None):
+            body = json.dumps({'event': event, 'timestamp': stamp or time.time(), 'payload': {message_key: {'tag': tag}}}).encode()
+            signature = signature or base64.b64encode(key.sign(body, padding.PKCS1v15(), hashes.SHA256())).decode()
+            return self.client.post('/api/v1/webhooks/postal', content=body, headers={'X-Postal-Signature-256': signature}).status_code
+
+        self.assertEqual(post('MessageSent', 'message'), 501)
+        with mock.patch.dict(os.environ, {'POSTAL_WEBHOOK_PUBLIC_KEY': public}):
+            self.assertEqual(post('MessageSent', 'message', signature=base64.b64encode(b'x' * 256).decode()), 401)
+            self.assertEqual(post('MessageSent', 'message', stamp=1), 401)
+            self.assertEqual(post('MessageSent', 'message'), 200)
+            self.assertIn(('verify', 'delivered', True), self.states())
+            self.assertEqual(post('MessageBounced', 'original_message'), 200)
+        self.assertIn(('verify', 'failed', True), self.states())
+        self.assertEqual(self.sql('SELECT reason FROM email_suppressions'), [('bounce',)])
+
+    # command line client against a real server ---------------------------------------------------
+    def test_manage_cli_end_to_end(self):
+        with socket.socket() as s:
+            s.bind(('127.0.0.1', 0))
+            port = s.getsockname()[1]
+        server = subprocess.Popen([sys.executable, '-m', 'uvicorn', 'api.app:app', '--port', str(port), '--log-level', 'warning'], cwd=ROOT)
+        try:
+            base = f'http://127.0.0.1:{port}'
+            for _ in range(100):
+                try:
+                    urllib.request.urlopen(base + '/readyz', timeout=1)
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            with tempfile.TemporaryDirectory() as d:
+                path = pathlib.Path(d) / 'r.json'
+                path.write_text(json.dumps(result()))
+                creds = str(path) + '.credentials.json'
+
+                def cli(*args):
+                    return subprocess.run([sys.executable, str(ROOT / 'client' / 'manage.py'), *args], capture_output=True, text=True, timeout=30)
+
+                self.assertNotEqual(cli('upload', str(path), '--server', base).returncode, 0)
+                self.assertEqual(self.count('submissions'), 0)
+                done = cli('upload', str(path), '--server', base, '--consent-upload')
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(os.stat(creds).st_mode & 0o777, 0o600)
+                self.assertNotEqual(cli('publish', '--credentials', creds).returncode, 0)
+                published = cli('publish', '--credentials', creds, '--consent-publication')
+                self.assertEqual(published.returncode, 0, published.stderr)
+                self.assertEqual(cli('delete', '--credentials', creds, '--yes').returncode, 0)
+                self.assertEqual(self.count('benchmark_runs'), 0)
+        finally:
+            server.terminate()
+            server.wait(10)
+
+
+@unittest.skipUnless(ENABLED, 'set OVB_TEST_DISPOSABLE_PG=1 (see scripts/test.sh)')
+class Migrations(unittest.TestCase):
+    def test_upgrade_repairs_privacy_then_rolls_back_and_reapplies(self):
+        name = 'ovb_mig_' + uuid.uuid4().hex[:8]
+        psql('postgres', '-c', f'CREATE DATABASE {name}')
+        try:
+            psql(name, '-f', str(ROOT / 'db' / 'migrations' / '001_initial.sql'))  # initialised before the runner existed
+            psql(name, '-c', "INSERT INTO benchmark_runs(started_at,status,system_info) VALUES(now(),'completed','{\"orphan\":1}')")
+            migrate(name)
+            self.assertEqual(psql(name, '-At', '-c', 'SELECT count(*) FROM benchmark_runs').strip(), '0')
+            migrate(name)  # idempotent
+            psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '002_security.down.sql'))
+            self.assertEqual(psql(name, '-At', '-c', "SELECT count(*) FROM pg_proc WHERE proname LIKE 'ovb\\_%'").strip(), '0')
+            migrate(name)
+            self.assertEqual(psql(name, '-At', '-c', 'SELECT count(*) FROM schema_migrations').strip(), '2')
+        finally:
+            psql('postgres', '-c', f'DROP DATABASE {name} WITH (FORCE)')
+
+
+if __name__ == '__main__':
+    unittest.main()
