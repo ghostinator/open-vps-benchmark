@@ -1,137 +1,439 @@
-"""FastAPI service. PostgreSQL is authoritative; bearer capabilities authorize mutations."""
-import hashlib, json, os, re, secrets, uuid
-from datetime import datetime, timezone
-from fastapi import FastAPI, HTTPException, Header, Request
-from pydantic import BaseModel, Field
+"""FastAPI service. PostgreSQL is authoritative; bearer capabilities authorize mutations.
 
-app=FastAPI(title='Open VPS Benchmark API',version='0.3.0',docs_url='/docs' if os.getenv('ENABLE_DOCS')=='1' else None)
-MAX_RESULT_BYTES=256*1024
-PUBLIC_KEYS={'architecture','os','cpu_model','vcpu_count','ram_bytes','virtualization','provider','region','profile','metrics','methodology_version'}
+The database role used here can only execute the audited functions in db/migrations/002 and read public_results.
+"""
+import base64, csv, hashlib, io, json, logging, os, secrets, time, uuid
+from pathlib import Path
+from typing import Annotated
+
+import psycopg
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding
+from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, ValidationError
+from starlette.concurrency import run_in_threadpool
+
+from api import mail
+from api.models import METRICS, PROFILE_NAMES, Result, public_view
+
+log = logging.getLogger('ovb.api')
+WEB = Path(__file__).parent / 'web'
+MAX_RESULT_BYTES = 256 * 1024
+MAX_BODY_BYTES = 300 * 1024
+DOCS = os.getenv('ENABLE_DOCS') == '1'
+
+app = FastAPI(title='Open VPS Benchmark API', version='0.4.0', docs_url='/docs' if DOCS else None, redoc_url=None)
+
+
+class BodyLimit:
+    """Counts streamed bytes, so chunked requests cannot bypass the cap."""
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http':
+            return await self.inner(scope, receive, send)
+        body, more = bytearray(), True
+        while more:
+            message = await receive()
+            if message['type'] == 'http.disconnect':
+                return
+            body += message.get('body', b'')
+            more = message.get('more_body', False)
+            if len(body) > MAX_BODY_BYTES:
+                return await JSONResponse({'detail': 'Request too large'}, 413)(scope, receive, send)
+        queued = [{'type': 'http.request', 'body': bytes(body), 'more_body': False}]
+
+        async def replay():
+            return queued.pop() if queued else await receive()
+
+        await self.inner(scope, replay, send)
+
+
+app.add_middleware(BodyLimit)
+
+
+@app.middleware('http')
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    h = response.headers
+    h['X-Content-Type-Options'] = 'nosniff'
+    h['Referrer-Policy'] = 'no-referrer'
+    h['X-Frame-Options'] = 'DENY'
+    if request.url.path != '/docs':
+        h['Content-Security-Policy'] = "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+    if request.url.path.startswith(('/api/v1/submissions', '/api/v1/email')):
+        h['Cache-Control'] = 'no-store'
+    return response
+
+
+def _errors(errors):
+    """Never echo submitted values: they may contain tokens, addresses or unserialisable numbers."""
+    return [{'loc': [str(p).encode('utf-8', 'replace').decode()[:80] for p in e['loc']], 'msg': str(e['msg'])[:200]}
+            for e in errors[:20]]
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(request, exc):
+    return JSONResponse({'detail': _errors(exc.errors())}, 422)
+
+
+@app.exception_handler(psycopg.Error)
+async def database_error(request, exc):
+    known = {'OV404': (404, 'Not found'), 'OV409': (409, 'Management token already used for a different result'),
+             'OV429': (429, 'E-mail rate limit reached; try again later')}
+    if exc.sqlstate in known:
+        status, detail = known[exc.sqlstate]
+    elif isinstance(exc, psycopg.DataError):
+        status, detail = 422, 'Data contains values that cannot be stored'
+    else:
+        log.error('database error %s %s', type(exc).__name__, exc.sqlstate)
+        status, detail = (503, 'Database unavailable') if isinstance(exc, psycopg.OperationalError) else (500, 'Internal error')
+    return JSONResponse({'detail': detail}, status)
+
 
 def db():
-    import psycopg
-    return psycopg.connect(os.environ['DATABASE_URL'],autocommit=False)
+    return psycopg.connect(os.environ['DATABASE_URL'], connect_timeout=5)  # ponytail: no pool until load requires it
 
-def digest(token): return hashlib.sha256(token.encode()).hexdigest()
-def require(token,stored):
-    if not token or not secrets.compare_digest(digest(token),stored): raise HTTPException(403,'Invalid management token')
 
-def owned(conn,ident,token,lock=False):
-    try: uid=uuid.UUID(ident)
-    except ValueError: raise HTTPException(404,'Not found')
-    sql='SELECT id, management_token_hash, visibility FROM submissions WHERE id=%s'+(' FOR UPDATE' if lock else '')
-    row=conn.execute(sql,(uid,)).fetchone()
-    if not row: raise HTTPException(404,'Not found')
-    require(token,row[1]); return row
+def digest(token):
+    return hashlib.sha256(token.encode()).hexdigest()
 
-def consent(conn, sid, purpose, decision, version='v1'):
-    conn.execute('INSERT INTO consents(submission_id,purpose,decision,policy_version) VALUES(%s,%s,%s,%s)',(sid,purpose,decision,version))
 
-def latest_consent(conn,sid,purpose):
-    row=conn.execute('SELECT decision FROM consents WHERE submission_id=%s AND purpose=%s ORDER BY recorded_at DESC,id DESC LIMIT 1',(sid,purpose)).fetchone()
-    return bool(row and row[0])
+def capability(sid, authorization):
+    """Returns (submission uuid, token hash). The database decides whether they match."""
+    try:
+        ident = uuid.UUID(sid)
+    except ValueError:
+        raise HTTPException(404, 'Not found')
+    token = authorization[7:].strip() if authorization and authorization.startswith('Bearer ') else ''
+    if not token:
+        raise HTTPException(404, 'Not found')
+    return ident, digest(token)
+
+
+def one(sql, params=()):
+    with db() as conn:
+        return conn.execute(sql, params).fetchone()
+
+
+def many(sql, params=()):
+    with db() as conn:
+        return conn.execute(sql, params).fetchall()
+
+
+POLICY = Field(pattern=r'^v[0-9]+$', max_length=20)
+
 
 class Submission(BaseModel):
-    result:dict
-    upload_consent:bool
-    policy_version:str=Field(pattern=r'^v[0-9]+$',max_length=20)
+    result: dict
+    upload_consent: bool
+    policy_version: str = POLICY
+    # Optional client-generated token: makes upload retries idempotent and survives a lost response.
+    management_token: str | None = Field(None, pattern=r'^[A-Za-z0-9_-]{43,128}$')
+
 
 class Publish(BaseModel):
-    publish_consent:bool
-    policy_version:str=Field(pattern=r'^v[0-9]+$',max_length=20)
+    publish_consent: bool
+    policy_version: str = POLICY
+
 
 class EmailRequest(BaseModel):
-    recipient:str=Field(min_length=3,max_length=254)
-    email_consent:bool
-    policy_version:str=Field(pattern=r'^v[0-9]+$',max_length=20)
+    recipient: str = Field(min_length=3, max_length=254)
+    email_consent: bool
+    policy_version: str = POLICY
+
+
+class LinkToken(BaseModel):
+    token: str = Field(max_length=200)
+
+
+def parse_result(data):
+    try:
+        return Result.model_validate(data)
+    except ValidationError as exc:
+        raise HTTPException(422, _errors(exc.errors(include_url=False, include_input=False, include_context=False)))
+
 
 @app.get('/healthz')
-def health(): return {'status':'ok'}
+def health():
+    return {'status': 'ok'}
+
 
 @app.get('/readyz')
 def ready():
     try:
-        with db() as conn: conn.execute('SELECT 1').fetchone()
-    except Exception: raise HTTPException(503,'Database unavailable')
-    return {'status':'ready'}
+        one('SELECT 1 FROM public_results LIMIT 1')
+    except Exception:
+        raise HTTPException(503, 'Database unavailable')
+    return {'status': 'ready'}
 
-@app.post('/api/v1/submissions',status_code=201)
-def submit(body:Submission,request:Request):
-    if not body.upload_consent: raise HTTPException(400,'Explicit upload consent required')
-    raw=json.dumps(body.result,allow_nan=False)
-    if len(raw.encode())>MAX_RESULT_BYTES: raise HTTPException(413,'Result too large')
-    if body.result.get('schema_version') not in ('0.2.0','0.3.0'): raise HTTPException(422,'Unsupported schema')
-    if not isinstance(body.result.get('metrics'),dict): raise HTTPException(422,'Missing metrics')
-    token=secrets.token_urlsafe(32)
-    with db() as conn:
-        run=conn.execute("INSERT INTO benchmark_runs(started_at,completed_at,status,system_info) VALUES(now(),now(),'completed',%s::jsonb) RETURNING id",(json.dumps(body.result),)).fetchone()[0]
-        sid=conn.execute('INSERT INTO submissions(run_id,management_token_hash) VALUES(%s,%s) RETURNING id',(run,digest(token))).fetchone()[0]
-        consent(conn,sid,'upload',True,body.policy_version)
-    return {'id':str(sid),'management_token':token,'visibility':'private','warning':'Save token now; it cannot be recovered'}
+
+@app.post('/api/v1/submissions', status_code=201)
+def submit(body: Submission):
+    if not body.upload_consent:
+        raise HTTPException(400, 'Explicit upload consent required')
+    try:
+        raw = json.dumps(body.result, allow_nan=False)
+    except (ValueError, RecursionError):
+        raise HTTPException(422, 'Result must be finite, reasonably nested JSON')
+    if len(raw.encode()) > MAX_RESULT_BYTES:
+        raise HTTPException(413, 'Result too large')
+    stored = parse_result(body.result).model_dump(mode='json', exclude_none=True)
+    token = body.management_token or secrets.token_urlsafe(32)
+    sid = one('SELECT ovb_create_submission(%s,%s::jsonb,%s)', (digest(token), json.dumps(stored), body.policy_version))[0]
+    return {'id': str(sid), 'management_token': token, 'visibility': 'private',
+            'warning': 'Save token now; it cannot be recovered'}
+
 
 @app.get('/api/v1/submissions/{sid}')
-def get_private(sid:str,authorization:str|None=Header(None)):
-    token=authorization.removeprefix('Bearer ').strip() if authorization else ''
-    with db() as conn:
-        owned(conn,sid,token)
-        row=conn.execute('SELECT r.system_info FROM submissions s JOIN benchmark_runs r ON r.id=s.run_id WHERE s.id=%s',(uuid.UUID(sid),)).fetchone()
-    return row[0]
+def get_private(sid: str, authorization: str | None = Header(None)):
+    return one('SELECT ovb_get_result(%s,%s)', capability(sid, authorization))[0]
+
+
+@app.get('/api/v1/submissions/{sid}/status')
+def get_status(sid: str, authorization: str | None = Header(None)):
+    return one('SELECT ovb_get_status(%s,%s)', capability(sid, authorization))[0]
+
 
 @app.post('/api/v1/submissions/{sid}/publish')
-def publish(sid:str,body:Publish,authorization:str|None=Header(None)):
-    token=authorization.removeprefix('Bearer ').strip() if authorization else ''
-    if not body.publish_consent: raise HTTPException(400,'Explicit publication consent required')
-    with db() as conn:
-        owned(conn,sid,token,True)
-        result=conn.execute('SELECT r.system_info FROM submissions s JOIN benchmark_runs r ON r.id=s.run_id WHERE s.id=%s',(uuid.UUID(sid),)).fetchone()[0]
-        sanitized={k:v for k,v in result.items() if k in PUBLIC_KEYS}
-        # Only explicitly allowed system fields, and metric groups; no raw external engine data.
-        system=result.get('system',{})
-        sanitized['system']={k:v for k,v in system.items() if k in ('architecture','os','vcpu_count','ram_bytes')}
-        sanitized['metrics']={k:v for k,v in result.get('metrics',{}).items() if k in ('cpu','memory','cpu_steal') and isinstance(v,dict) and v.get('status')=='ok' and k!='cpu'}
-        consent(conn,uuid.UUID(sid),'publication',True,body.policy_version)
-        conn.execute("INSERT INTO publications(submission_id,sanitized_data,withdrawn_at) VALUES(%s,%s::jsonb,NULL) ON CONFLICT(submission_id) DO UPDATE SET sanitized_data=EXCLUDED.sanitized_data, withdrawn_at=NULL, published_at=now()",(uuid.UUID(sid),json.dumps(sanitized)))
-        conn.execute("UPDATE submissions SET visibility='public' WHERE id=%s",(uuid.UUID(sid),))
-    return {'published':True,'public_url':f'/api/v1/public/{sid}'}
+def publish(sid: str, body: Publish, authorization: str | None = Header(None)):
+    cap = capability(sid, authorization)
+    with db() as conn:  # one transaction: ownership, consent and visibility change together
+        stored = conn.execute('SELECT ovb_get_result(%s,%s)', cap).fetchone()[0]
+        if not body.publish_consent:
+            raise HTTPException(400, 'Explicit publication consent required')
+        view = public_view(parse_result(stored))
+        if not view['metrics']:
+            raise HTTPException(422, 'Result has no publishable measurements')
+        pid = conn.execute('SELECT ovb_publish(%s,%s,%s::jsonb,%s)', (*cap, json.dumps(view), body.policy_version)).fetchone()[0]
+    return {'published': True, 'public_id': str(pid), 'public_url': f'/api/v1/public/{pid}', 'page': f'/#/r/{pid}'}
+
 
 @app.post('/api/v1/submissions/{sid}/unpublish')
-def unpublish(sid:str,authorization:str|None=Header(None)):
-    token=authorization.removeprefix('Bearer ').strip() if authorization else ''
-    with db() as conn:
-        owned(conn,sid,token,True)
-        consent(conn,uuid.UUID(sid),'publication',False)
-        conn.execute("UPDATE submissions SET visibility='private' WHERE id=%s",(uuid.UUID(sid),))
-        conn.execute('UPDATE publications SET withdrawn_at=now() WHERE submission_id=%s',(uuid.UUID(sid),))
-    return {'published':False}
+def unpublish(sid: str, authorization: str | None = Header(None)):
+    one('SELECT ovb_unpublish(%s,%s,%s)', (*capability(sid, authorization), 'v1'))
+    return {'published': False}
 
-@app.get('/api/v1/public/{sid}')
-def public_result(sid:str):
-    try: uid=uuid.UUID(sid)
-    except ValueError: raise HTTPException(404,'Not found')
-    with db() as conn:
-        row=conn.execute('SELECT sanitized_data FROM public_results WHERE id IN (SELECT id FROM publications WHERE submission_id=%s)',(uid,)).fetchone()
-    if not row: raise HTTPException(404,'Not found')
-    return row[0]
-
-@app.get('/api/v1/leaderboard')
-def leaderboard(limit:int=20):
-    if not 1<=limit<=100: raise HTTPException(422,'Invalid limit')
-    with db() as conn:
-        rows=conn.execute('SELECT id,sanitized_data FROM public_results ORDER BY published_at DESC LIMIT %s',(limit,)).fetchall()
-    return [{'id':str(i),'result':v} for i,v in rows]
 
 @app.delete('/api/v1/submissions/{sid}')
-def delete(sid:str,authorization:str|None=Header(None)):
-    token=authorization.removeprefix('Bearer ').strip() if authorization else ''
-    with db() as conn:
-        owned(conn,sid,token,True)
-        conn.execute('DELETE FROM submissions WHERE id=%s',(uuid.UUID(sid),))
-    return {'deleted':True,'note':'Run and associated retained records require separate retention cleanup'}
+def delete(sid: str, authorization: str | None = Header(None)):
+    one('SELECT ovb_delete(%s,%s)', capability(sid, authorization))
+    return {'deleted': True, 'note': 'Removed from the live database. Existing backups expire on the operator retention schedule.'}
 
-@app.post('/api/v1/submissions/{sid}/email',status_code=202)
-def email(sid:str,body:EmailRequest,authorization:str|None=Header(None)):
-    token=authorization.removeprefix('Bearer ').strip() if authorization else ''
-    if not body.email_consent: raise HTTPException(400,'Explicit email consent required')
-    if not re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',body.recipient): raise HTTPException(422,'Invalid email')
-    # Encryption is performed by application KMS in production; do not store plaintext email in DB.
-    raise HTTPException(501,'Email queue disabled until encryption, recipient verification, and worker are configured')
+
+@app.post('/api/v1/submissions/{sid}/email', status_code=202)
+def email(sid: str, body: EmailRequest, authorization: str | None = Header(None)):
+    if not mail.enabled():
+        raise HTTPException(501, 'E-mail is not enabled on this server')
+    cap = capability(sid, authorization)
+    address = body.recipient.strip()
+    with db() as conn:
+        conn.execute('SELECT ovb_get_status(%s,%s)', cap)  # ownership before anything else
+        if not body.email_consent:
+            raise HTTPException(400, 'Explicit email consent required')
+        if not mail.ADDRESS.fullmatch(address):
+            raise HTTPException(422, 'Invalid email')
+        rhash = mail.recipient_hash(address)
+        conn.execute('SELECT ovb_request_email(%s,%s,%s,%s,%s,%s,%s)',
+                     (*cap, uuid.uuid4(), mail.encrypt(address, rhash), rhash, body.policy_version,
+                      int(os.getenv('EMAIL_DAILY_CAP', '200'))))
+    return {'status': 'verification_pending',
+            'note': 'If this address can receive mail from this service, a confirmation message will be sent.'}
+
+
+@app.post('/api/v1/submissions/{sid}/email/withdraw')
+def email_withdraw(sid: str, authorization: str | None = Header(None)):
+    one('SELECT ovb_withdraw_email(%s,%s,%s)', (*capability(sid, authorization), 'v1'))
+    return {'email_consent': False}
+
+
+def link_subject(purpose, token):
+    try:
+        subject = mail.check(purpose, token)
+    except (KeyError, ValueError):
+        raise HTTPException(501, 'E-mail is not configured on this server')
+    if not subject:
+        raise HTTPException(404, 'Not found')
+    return subject
+
+
+@app.post('/api/v1/email/verify')
+def email_verify(body: LinkToken):
+    if not mail.enabled():
+        raise HTTPException(501, 'E-mail is not enabled on this server')
+    if not one('SELECT ovb_verify_email(%s)', (uuid.UUID(link_subject('verify', body.token)),))[0]:
+        raise HTTPException(410, 'Link expired, already used, or consent withdrawn')
+    return {'status': 'queued'}
+
+
+@app.post('/api/v1/email/unsubscribe')
+def email_unsubscribe(body: LinkToken):
+    one('SELECT ovb_suppress(%s,%s)', (link_subject('unsubscribe', body.token), 'unsubscribe'))
+    return {'status': 'unsubscribed'}
+
+
+@app.post('/api/v1/webhooks/postal')
+async def postal_webhook(request: Request, x_postal_signature_256: str | None = Header(None)):
+    configured = os.getenv('POSTAL_WEBHOOK_PUBLIC_KEY')
+    if not configured:
+        raise HTTPException(501, 'Webhooks are not configured')
+    body = await request.body()
+    try:
+        key = serialization.load_der_public_key(base64.b64decode(configured))
+        key.verify(base64.b64decode(x_postal_signature_256 or '', validate=True), body, padding.PKCS1v15(), hashes.SHA256())
+    except (InvalidSignature, ValueError):
+        raise HTTPException(401, 'Invalid signature')
+    try:
+        event = json.loads(body)
+        if abs(time.time() - float(event['timestamp'])) > 86400:
+            raise HTTPException(401, 'Stale event')
+        kind = {'MessageSent': 'delivered', 'MessageDeliveryFailed': 'failed', 'MessageBounced': 'bounced'}.get(event['event'])
+        if not kind:
+            return {'status': 'ignored'}
+        payload = event['payload']
+        message = payload['original_message' if kind == 'bounced' else 'message']
+        delivery = uuid.UUID(str(message['tag']))
+    except (KeyError, TypeError, ValueError):
+        return {'status': 'ignored'}
+    await run_in_threadpool(one, 'SELECT ovb_delivery_event(%s,%s)', (delivery, kind))
+    return {'status': 'ok'}
+
+
+# ---- Public, anonymous, read-only -------------------------------------------------------------
+
+# Annotated, because a shared Query() instance keeps the first parameter name it is bound to.
+ProfileName = Annotated[str | None, Query(pattern=f'^({"|".join(PROFILE_NAMES)})$')]
+Name = Annotated[str | None, Query(max_length=40)]
+FILTERS = ("(%s::text IS NULL OR sanitized_data->>'profile'=%s::text) AND "
+           "(%s::text IS NULL OR lower(sanitized_data->>'provider')=lower(%s::text)) AND "
+           "(%s::text IS NULL OR lower(sanitized_data->>'region')=lower(%s::text))")
+
+
+def filter_params(profile, provider, region):
+    if '\x00' in f'{provider}{region}':
+        raise HTTPException(422, 'Invalid filter')
+    return (profile, profile, provider, provider, region, region)
+
+
+def entry(row):
+    return {'id': str(row[0]), 'result': row[1], 'published_at': row[2].isoformat()}
+
+
+def listing(limit, offset, profile=None, provider=None, region=None):
+    return [entry(r) for r in many(
+        f'SELECT id,sanitized_data,published_at FROM public_results WHERE {FILTERS} ORDER BY published_at DESC,id LIMIT %s OFFSET %s',
+        (*filter_params(profile, provider, region), limit, offset))]
+
+
+def ranked_metric(metric):
+    name, _, key = metric.partition('.')
+    spec = METRICS.get(name)
+    if not spec or not spec['public'] or key not in spec['values']:
+        raise HTTPException(422, 'Unknown metric; see /api/v1/methodology')
+    return name, key, spec
+
+
+def measured(metric, profile, provider, region):
+    """SQL for rows comparable on one metric: same profile and same method version only."""
+    name, key, spec = ranked_metric(metric)
+    sql = ("SELECT id,sanitized_data,published_at,(sanitized_data->'metrics'->%s::text->'values'->>%s::text)::float8 AS value "
+           f"FROM public_results WHERE sanitized_data->'metrics'->%s::text->>'method'=%s::text AND {FILTERS} "
+           "AND sanitized_data->'metrics'->%s::text->'values'->>%s::text IS NOT NULL")
+    params = (name, key, name, spec['method'], *filter_params(profile, provider, region), name, key)
+    return sql, params, spec, spec['values'][key]
+
+
+@app.get('/api/v1/methodology')
+def methodology():
+    return {'scoring': {'version': 1, 'composite_score': None,
+                        'ranking': 'One metric at a time, within one profile and one method version, by the median of repeated samples.',
+                        'verification': 'All results are self-reported and unverified.'},
+            'profiles': PROFILE_NAMES, 'metrics': METRICS}
+
+
+@app.get('/api/v1/public')
+def public_list(limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0, le=100000),
+                profile: ProfileName = None, provider: Name = None, region: Name = None):
+    return listing(limit, offset, profile, provider, region)
+
+
+@app.get('/api/v1/public/{pid}')
+def public_result(pid: str):
+    try:
+        ident = uuid.UUID(pid)
+    except ValueError:
+        raise HTTPException(404, 'Not found')
+    row = one('SELECT sanitized_data FROM public_results WHERE id=%s', (ident,))
+    if not row:
+        raise HTTPException(404, 'Not found')
+    return row[0]
+
+
+@app.get('/api/v1/leaderboard')
+def leaderboard(limit: int = Query(20, ge=1, le=100), metric: str | None = Query(None, max_length=80),
+                profile: ProfileName = None, provider: Name = None, region: Name = None):
+    if metric is None:
+        return listing(limit, 0, profile, provider, region)
+    if profile is None:
+        raise HTTPException(422, 'Ranking requires a profile')
+    sql, params, spec, direction = measured(metric, profile, provider, region)
+    order = 'DESC' if direction == 'higher' else 'ASC'
+    rows = many(f'{sql} ORDER BY value {order},published_at,id LIMIT %s', (*params, limit))
+    return {'metric': metric, 'profile': profile, 'method': spec['method'], 'better': direction,
+            'verification': 'self_reported',
+            'entries': [{'rank': i, 'value': r[3], **entry(r)} for i, r in enumerate(rows, 1)]}
+
+
+@app.get('/api/v1/history')
+def history(metric: str = Query(max_length=80), profile: str = Query(pattern=f'^({"|".join(PROFILE_NAMES)})$'),
+            provider: Name = None, region: Name = None):
+    sql, params, spec, direction = measured(metric, profile, provider, region)
+    rows = many("SELECT date_trunc('week',published_at AT TIME ZONE 'UTC')::date AS week,count(*),"
+                'percentile_cont(0.5) WITHIN GROUP (ORDER BY value),min(value),max(value) '
+                f'FROM ({sql}) m GROUP BY week ORDER BY week DESC LIMIT 104', params)
+    return {'metric': metric, 'profile': profile, 'method': spec['method'], 'better': direction,
+            'bucket': 'week of publication (UTC)',
+            'points': [{'week': r[0].isoformat(), 'count': r[1], 'median': r[2], 'min': r[3], 'max': r[4]} for r in reversed(rows)]}
+
+
+@app.get('/api/v1/compare')
+def compare(id: list[uuid.UUID] = Query(min_length=2, max_length=4)):
+    rows = {r[0]: r for r in many('SELECT id,sanitized_data,published_at FROM public_results WHERE id=ANY(%s)', (id,))}
+    if any(i not in rows for i in id):
+        raise HTTPException(404, 'Not found')
+    return [entry(rows[i]) for i in id]
+
+
+def csv_cell(value):
+    text = '' if value is None else str(value)
+    return "'" + text if text[:1] in ('=', '+', '-', '@') else text  # spreadsheet formula injection
+
+
+@app.get('/api/v1/export.csv')
+def export(limit: int = Query(500, ge=1, le=1000), offset: int = Query(0, ge=0, le=100000),
+           profile: ProfileName = None, provider: Name = None, region: Name = None):
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(['id', 'published_at', 'profile', 'provider', 'region', 'architecture', 'os', 'cpu_model', 'vcpu_count',
+                     'ram_gib', 'metric', 'method', 'value_key', 'value'])
+    for item in listing(limit, offset, profile, provider, region):
+        r, s = item['result'], item['result'].get('system', {})
+        head = [item['id'], item['published_at'], r.get('profile'), r.get('provider'), r.get('region'), s.get('architecture'),
+                s.get('os'), s.get('cpu_model'), s.get('vcpu_count'), s.get('ram_gib')]
+        for name, m in sorted(r.get('metrics', {}).items()):
+            for key, value in sorted(m['values'].items()):
+                writer.writerow([csv_cell(v) for v in (*head, name, m['method'], key)] + [value])
+    return Response(out.getvalue(), media_type='text/csv', headers={'Content-Disposition': 'attachment; filename="ovb-results.csv"'})
+
+
+@app.get('/', include_in_schema=False)
+def index():
+    return FileResponse(WEB / 'index.html')
+
+
+app.mount('/static', StaticFiles(directory=WEB), name='static')
