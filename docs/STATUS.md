@@ -23,7 +23,7 @@ Debian container (real tools). One instance was deployed on 2026-12-05 (Debian 1
 | Postal webhooks | Working for delivery | 2026-12-05 on the hosted instance: signed Postal callbacks returned 200 and moved a confirmation message to `delivered`. Bounce and failure events never seen |
 | Compose stack, proxy limits, backup/restore | Working locally | `scripts/smoke.sh` |
 | Cloudflare Tunnel profile | Working on the hosted instance | Compose smoke test on the host; public readiness, HTTPS redirect, visitor addresses, CLI upload and delete, unsigned webhook rejected, recovery after reboot. Cloudflare injects its own scripts unless disabled; the CSP blocks them |
-| Daily retention and backup timer | Working | run once on the host; dump listed with pg_restore. Off-machine copy script tested against a local folder only |
+| Daily retention and backup timer | Working | local dump plus age-encrypted copy to OneDrive. 2026-12-05: one run through systemd, downloaded, decrypted off the server, restored into a scratch database in the same cluster (19 tables, 15 functions, both migrations; no submissions at the time); `.env` identical. A scheduled run after token expiry, remote expiry after 35 days and a restore onto a new machine are not yet observed |
 | CI workflow | Passing | first GitHub run 2026-12-05 on x86-64: tests, real-tool check and Compose smoke test (run 47540363738). Debian package pins will break at a point release and need updating |
 | Monitoring, load test, privacy notice | Not done | Gate 5 |
 | STREAM, Geekbench, YABS benchmarks | Not implemented | |

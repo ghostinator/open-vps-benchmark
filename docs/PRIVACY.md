@@ -38,8 +38,8 @@ measurements and publication time can still be recognisable.
 
 ## Backups
 
-The hosted instance keeps seven daily database dumps on the server. If off-machine backup is configured, encrypted
-copies are kept for 35 days; a storage provider's recycle bin or versioning may keep them longer. Deleting a
+The hosted instance keeps seven daily database dumps on the server and copies each one, encrypted before upload,
+to Microsoft OneDrive. Off-machine copies are kept for 35 days; a storage provider's recycle bin or versioning may keep them longer. Deleting a
 submission removes it from the live database at once and from backups when they expire.
 
 ## Public network tests
