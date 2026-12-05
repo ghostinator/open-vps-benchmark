@@ -37,4 +37,5 @@
 3. Independent security review and a privacy notice review.
 4. Load test on the target host; monitoring and alerting; log retention settings.
 5. Scheduled encrypted off-host backups and a restore drill there.
-6. Real Postal verification: API call, sender domain (SPF/DKIM/DMARC), webhook signature with the server's key.
+6. Rest of Postal verification: inbox delivery and sender domain (SPF/DKIM/DMARC), webhook signature with the
+   server's key. (An API send was accepted on 2026-12-05.)

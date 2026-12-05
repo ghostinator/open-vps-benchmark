@@ -1,7 +1,7 @@
 # Component status
 
 Verified on macOS with PostgreSQL 16 (local tests), PostgreSQL 17 (Compose smoke test, on Colima) and a pinned
-Debian container (real tools). Nothing has been deployed; no e-mail has been sent; Postal has not been contacted.
+Debian container (real tools). Nothing has been deployed. One approved test e-mail has been sent through Postal.
 
 | Component | State | Evidence / gap |
 |---|---|---|
@@ -19,7 +19,8 @@ Debian container (real tools). Nothing has been deployed; no e-mail has been sen
 | TLS timing | Untested | needs a host with a trusted certificate |
 | YABS adapter | Untested with real YABS | only checksum refusal is tested; system information only |
 | E-mail queue, double opt-in, limits, suppression, purge | Working with a fake sender | integration tests |
-| Postal adapter and webhooks | **Untested against Postal** | built from Postal's documentation and source; signature tested with a locally generated key |
+| Postal send API | Accepting | 2026-12-05: one confirmation message accepted from a local instance. Cloudflare in front of Postal rejects Python's default User-Agent (error 1010), so the adapter sends its own |
+| Postal webhooks | **Untested against Postal** | signature tested with a locally generated key; needs a publicly reachable site |
 | Compose stack, proxy limits, backup/restore | Working locally | `scripts/smoke.sh` |
 | CI workflow | Untested | never run on GitHub (nothing pushed). All local runs were arm64; amd64 package and image pins were checked against registry metadata only. Debian package pins will break at a point release and need updating |
 | TLS, monitoring, load test, off-host backups, privacy notice | Not done | Gate 5 |
