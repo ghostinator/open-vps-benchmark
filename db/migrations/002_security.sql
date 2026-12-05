@@ -83,7 +83,8 @@ BEGIN
   s := ovb_auth(p_sid,p_hash);
   RETURN jsonb_build_object('id',s.id,'visibility',s.visibility,'created_at',s.created_at,
     'public_id',(SELECT p.id FROM publications p WHERE p.submission_id=s.id AND p.withdrawn_at IS NULL),
-    'emails',coalesce((SELECT jsonb_agg(jsonb_build_object('kind',e.kind,'state',e.state,'updated_at',e.updated_at) ORDER BY e.created_at) FROM email_deliveries e WHERE e.submission_id=s.id),'[]'::jsonb));
+    -- Only the report request is exposed: confirmation-message state would reveal facts about the recipient.
+    'emails',coalesce((SELECT jsonb_agg(jsonb_build_object('state',e.state,'requested_at',e.created_at) ORDER BY e.created_at) FROM email_deliveries e WHERE e.submission_id=s.id AND e.kind='report'),'[]'::jsonb));
 END $$;
 
 CREATE FUNCTION ovb_publish(p_sid uuid, p_hash text, p_sanitized jsonb, p_policy text) RETURNS uuid
@@ -123,6 +124,7 @@ END $$;
 
 CREATE FUNCTION ovb_request_email(p_sid uuid, p_hash text, p_report uuid, p_cipher bytea, p_rhash text, p_policy text, p_daily_cap integer) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE v_drop boolean;
 BEGIN
   PERFORM ovb_auth(p_sid,p_hash);
   PERFORM pg_advisory_xact_lock(hashtext('ovb_email'));  -- ponytail: one global lock; per-recipient if volume demands
@@ -131,14 +133,16 @@ BEGIN
     RAISE EXCEPTION 'email rate limit' USING ERRCODE='OV429';
   END IF;
   INSERT INTO consents(submission_id,purpose,decision,policy_version) VALUES(p_sid,'email',true,p_policy);
-  -- Suppressed or over-limit recipients are dropped silently so callers learn nothing about third parties.
-  IF EXISTS (SELECT 1 FROM email_suppressions WHERE recipient_hash=p_rhash)
-     OR (SELECT count(*) FROM email_rate_events WHERE recipient_hash=p_rhash AND created_at>now()-interval '24 hours')>=3 THEN
-    RETURN;
-  END IF;
+  -- Suppressed or over-limit recipients look identical to the caller: the request is recorded and counted,
+  -- but no address is stored and no message is queued.
+  v_drop := EXISTS (SELECT 1 FROM email_suppressions WHERE recipient_hash=p_rhash)
+    OR (SELECT count(*) FROM email_rate_events WHERE recipient_hash=p_rhash AND created_at>now()-interval '24 hours')>=3;
   INSERT INTO email_rate_events(recipient_hash,submission_id) VALUES(p_rhash,p_sid);
-  INSERT INTO email_deliveries(id,submission_id,recipient_ciphertext,recipient_hash,kind,state) VALUES(p_report,p_sid,p_cipher,p_rhash,'report','pending_verification');
-  INSERT INTO email_deliveries(submission_id,recipient_ciphertext,recipient_hash,kind,state,parent_id) VALUES(p_sid,p_cipher,p_rhash,'verify','queued',p_report);
+  INSERT INTO email_deliveries(id,submission_id,recipient_ciphertext,recipient_hash,kind,state)
+    VALUES(p_report,p_sid,CASE WHEN v_drop THEN NULL ELSE p_cipher END,p_rhash,'report','pending_verification');
+  IF NOT v_drop THEN
+    INSERT INTO email_deliveries(submission_id,recipient_ciphertext,recipient_hash,kind,state,parent_id) VALUES(p_sid,p_cipher,p_rhash,'verify','queued',p_report);
+  END IF;
   INSERT INTO audit_events(action,subject_id) VALUES('email_request',p_sid);
 END $$;
 
@@ -179,10 +183,10 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp 
 DECLARE v_hash text;
 BEGIN
   IF p_event='delivered' THEN
-    UPDATE email_deliveries SET state='delivered', recipient_ciphertext=CASE WHEN state='sending' THEN NULL ELSE recipient_ciphertext END, updated_at=now()
+    UPDATE email_deliveries SET state='delivered', recipient_ciphertext=NULL, updated_at=now()
       WHERE id=p_id AND state IN ('sending','accepted','unknown');
   ELSIF p_event IN ('failed','bounced') THEN
-    UPDATE email_deliveries SET state='failed', updated_at=now() WHERE id=p_id AND state IN ('sending','accepted','unknown','delivered') RETURNING recipient_hash INTO v_hash;
+    UPDATE email_deliveries SET state='failed', recipient_ciphertext=NULL, updated_at=now() WHERE id=p_id AND state IN ('sending','accepted','unknown','delivered') RETURNING recipient_hash INTO v_hash;
     IF p_event='bounced' AND v_hash IS NOT NULL THEN PERFORM ovb_suppress(v_hash,'bounce'); END IF;
   ELSE
     RAISE EXCEPTION 'unknown event' USING ERRCODE='22023';

@@ -66,7 +66,7 @@ function action(label, run, attrs = {}) {
 
 async function filtered(route, query, title, render) {
   const meta = await api('/api/v1/methodology');
-  const metrics = Object.entries(meta.metrics).filter(([, m]) => m.public)
+  const metrics = Object.entries(meta.metrics).filter(([, m]) => m.ranked)
     .flatMap(([name, m]) => Object.keys(m.values).map(key => `${name}.${key}`));
   const state = { metric: query.get('metric') || 'cpu_openssl_aes256gcm.bytes_per_second', profile: query.get('profile') || 'quick',
     provider: query.get('provider') || '', region: query.get('region') || '' };
@@ -128,14 +128,14 @@ const pages = {
         if (!m || m.values[key] == null) return '—';
         let text = format(key, m.values[key]);
         if (i && base && base.values[key]) {
-          const same = m.method === base.method && e.result.profile === items[0].result.profile;
+          const same = m.method === base.method && e.result.profile === items[0].result.profile && !name.startsWith('network_');
           const change = (m.values[key] / base.values[key] - 1) * 100;
           text += same ? ` (${change >= 0 ? '+' : ''}${change.toFixed(1)} %)` : ' (not comparable)';
         }
         return text;
       })];
     });
-    return [h('h1', {}, 'Comparison'), h('p', { class: 'muted' }, 'Percentages are relative to the first column.'),
+    return [h('h1', {}, 'Comparison'), h('p', { class: 'muted' }, 'Percentages are relative to the first column. Network results depend on the chosen endpoint and are not compared.'),
       table(['Metric', ...items.map(e => h('a', { href: `#/r/${e.id}` }, `${e.result.provider || 'Unnamed'} · ${e.result.profile} · ${day(e.published_at)}`))], rows)];
   },
 
@@ -206,7 +206,7 @@ const pages = {
           return (await api(`${base}/email`, { method: 'POST', token, body: { recipient: recipient.value, email_consent: true, policy_version: 'v1' } })).note;
         }),
         action('Withdraw e-mail consent', async () => { await api(`${base}/email/withdraw`, { method: 'POST', token }); }),
-        status.emails.length ? table(['Message', 'State'], status.emails.map(e => [e.kind, e.state])) : null),
+        status.emails.length ? table(['Report requested', 'State'], status.emails.map(e => [day(e.requested_at), e.state])) : null),
       h('section', {}, h('h2', {}, 'Private data'), h('details', {}, h('summary', {}, 'Show stored result'), h('pre', {}, JSON.stringify(result, null, 2)))),
       h('section', {}, h('h2', {}, 'Delete'),
         action('Delete permanently', async () => {
@@ -230,8 +230,8 @@ const pages = {
     const meta = await api('/api/v1/methodology');
     return [h('h1', {}, 'Methodology'), h('p', {}, meta.scoring.ranking), h('p', {}, 'There is deliberately no composite score. ' + meta.scoring.verification),
       h('p', {}, 'Exact commands, limitations and comparability rules are in docs/METHODOLOGY.md in the source repository.'),
-      table(['Metric', 'Method version', 'Values (better)', 'Publishable'], Object.entries(meta.metrics).map(([name, m]) =>
-        [name, m.method, Object.entries(m.values).map(([k, v]) => `${k} (${v})`).join(', ') || '—', m.public ? 'yes' : 'never']))];
+      table(['Metric', 'Method version', 'Values (better)', 'Published', 'Ranked'], Object.entries(meta.metrics).map(([name, m]) =>
+        [name, m.method, Object.entries(m.values).map(([k, v]) => `${k} (${v})`).join(', ') || '—', m.public ? 'optional' : 'never', m.ranked ? 'yes' : 'no']))];
   },
 };
 pages.leaderboard = pages[''];

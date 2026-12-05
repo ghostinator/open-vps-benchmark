@@ -68,6 +68,8 @@ async def security_headers(request: Request, call_next):
         h['Content-Security-Policy'] = "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     if request.url.path.startswith(('/api/v1/submissions', '/api/v1/email')):
         h['Cache-Control'] = 'no-store'
+    elif request.url.path == '/' or request.url.path.startswith('/static/'):
+        h['Cache-Control'] = 'no-cache'  # revalidate, so a deploy never mixes old and new assets
     return response
 
 
@@ -333,7 +335,7 @@ def listing(limit, offset, profile=None, provider=None, region=None):
 def ranked_metric(metric):
     name, _, key = metric.partition('.')
     spec = METRICS.get(name)
-    if not spec or not spec['public'] or key not in spec['values']:
+    if not spec or not spec['ranked'] or key not in spec['values']:
         raise HTTPException(422, 'Unknown metric; see /api/v1/methodology')
     return name, key, spec
 

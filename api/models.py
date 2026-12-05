@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 UP, DOWN = 'higher', 'lower'
 _FIO = {'iops': UP, 'bandwidth_bytes_per_second': UP, 'latency_p50_ns': DOWN, 'latency_p95_ns': DOWN, 'latency_p99_ns': DOWN}
@@ -12,11 +12,12 @@ _MIXED = {f'{side}_{key}': better for side in ('read', 'write') for key, better 
 _TCP = {'bits_per_second': UP, 'retransmits': DOWN, 'rtt_ms': DOWN}
 
 
-def _m(method, values, public=True):
-    return {'method': method, 'values': values, 'public': public}
+def _m(method, values, public=True, ranked=True):
+    return {'method': method, 'values': values, 'public': public, 'ranked': public and ranked}
 
 
-# name -> method version, value keys (with ranking direction), and whether it may ever be published.
+# name -> method version, value keys (with better direction), whether it may be published, and whether it may be ranked.
+# Network results depend on whichever endpoint the submitter chose, so they are never ranked.
 METRICS = {
     'cpu_sysbench_single': _m('sysbench-cpu-prime20000-v1', {'events_per_second': UP}),
     'cpu_sysbench_multi': _m('sysbench-cpu-prime20000-v1', {'events_per_second': UP}),
@@ -32,11 +33,11 @@ METRICS = {
     'disk_read_1m': _m('fio-q1-direct-v1', _FIO),
     'disk_write_1m': _m('fio-q1-direct-v1', _FIO),
     'disk_randrw_4k': _m('fio-randrw-4k-70read-q1-v1', _MIXED),
-    'network_tcp_upload_ipv4': _m('iperf3-tcp-single-stream-v1', _TCP),
-    'network_tcp_download_ipv4': _m('iperf3-tcp-single-stream-v1', _TCP),
-    'network_tcp_upload_ipv6': _m('iperf3-tcp-single-stream-v1', _TCP),
-    'network_tcp_download_ipv6': _m('iperf3-tcp-single-stream-v1', _TCP),
-    'network_udp_ipv4': _m('iperf3-udp-10mbit-v1', {'jitter_ms': DOWN, 'loss_percent': DOWN}),
+    'network_tcp_upload_ipv4': _m('iperf3-tcp-single-stream-v1', _TCP, ranked=False),
+    'network_tcp_download_ipv4': _m('iperf3-tcp-single-stream-v1', _TCP, ranked=False),
+    'network_tcp_upload_ipv6': _m('iperf3-tcp-single-stream-v1', _TCP, ranked=False),
+    'network_tcp_download_ipv6': _m('iperf3-tcp-single-stream-v1', _TCP, ranked=False),
+    'network_udp_ipv4': _m('iperf3-udp-10mbit-v1', {'jitter_ms': DOWN, 'loss_percent': DOWN}, ranked=False),
     'network_dns': _m('dns-getaddrinfo-v1', {'resolve_ms': DOWN}, False),
     'network_tls': _m('tls-handshake-v1', {'handshake_ms': DOWN}, False),
     'cpu_steal': _m('proc-stat-systemwide-v1', {'fraction': DOWN}),
@@ -55,6 +56,12 @@ PublicName = Text(40, r'^[A-Za-z0-9 ._()+&-]*$')
 Version = Text(60, r'^[A-Za-z0-9 ._()+:-]*$')
 Num = Annotated[float, Field(ge=0, le=1e18)]
 Short = Text(200, r'^[^\x00]*$')
+
+
+def _depth_ok(value, limit):
+    if isinstance(value, (dict, list)):
+        return limit > 0 and all(_depth_ok(v, limit - 1) for v in (value.values() if isinstance(value, dict) else value))
+    return True
 
 
 class Strict(BaseModel):
@@ -87,6 +94,13 @@ class Metric(Strict):
     command: Annotated[list[Short], Field(max_length=40)] = []
     script_sha256: Text(64, r'^[0-9a-f]{64}$') | None = None
     data: dict | None = None  # YABS system information only; never published.
+
+    @field_validator('data')
+    @classmethod
+    def shallow(cls, value):
+        if not _depth_ok(value, 8):
+            raise ValueError('nested too deeply')
+        return value
 
 
 class Consent(Strict):

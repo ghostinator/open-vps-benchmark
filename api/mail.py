@@ -55,6 +55,8 @@ def sign(purpose, subject):
 
 
 def check(purpose, token):
+    if not token.isascii():
+        return None
     subject, _, mac = token.rpartition('.')
     if subject and secrets.compare_digest(mac.encode(), _mac(purpose, subject).encode()):
         return subject

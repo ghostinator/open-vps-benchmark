@@ -153,6 +153,7 @@ class Integration(unittest.TestCase):
             'nul': lambda d: d['metrics']['yabs']['data'].update(x='\x00'),
             'surrogate': lambda d: d['metrics']['yabs']['data'].update(x='\ud800'),
             'data elsewhere': lambda d: d['metrics']['network_dns'].update(data={'a': 1}),
+            'deep data': lambda d: d['metrics']['yabs'].update(data=json.loads('{"a":' * 400 + '1' + '}' * 400)),
             'old schema': lambda d: d.update(schema_version='0.2.0'),
         }
         for label, mutate in cases.items():
@@ -202,6 +203,7 @@ class Integration(unittest.TestCase):
         self.assertEqual(self.client.get(f'/api/v1/compare?id={ids[0]}&id={uuid.uuid4()}').status_code, 404)
         self.assertIn(",'+Beta,", self.client.get('/api/v1/export.csv').text)
         for bad in ('metric=cpu_python_sha256.iterations_per_second&profile=quick', 'metric=nope&profile=quick',
+                    'metric=network_tcp_upload_ipv4.bits_per_second&profile=quick',
                     "metric=cpu_zlib.bytes_per_second'--&profile=quick", 'metric=cpu_zlib.bytes_per_second', 'limit=1000'):
             self.assertEqual(self.client.get('/api/v1/leaderboard?' + bad).status_code, 422, bad)
 
@@ -310,18 +312,28 @@ class Integration(unittest.TestCase):
             self.request_mail(sid, auth, 'two@example.com')
             token = self.link(self.drain()[0][1], 'unsubscribe')
             self.assertEqual(self.client.post('/api/v1/email/unsubscribe', json={'token': token}).status_code, 200)
-            before = self.count('email_deliveries')
-            self.assertEqual(self.request_mail(sid, auth, 'TWO@example.com').status_code, 202)  # indistinguishable
-            self.assertEqual(self.count('email_deliveries'), before)
+            # A suppressed recipient must look exactly like one who has not clicked yet.
+            suppressed, suppressed_auth = self.upload()
+            fresh, fresh_auth = self.upload()
+            self.assertEqual(self.request_mail(suppressed, suppressed_auth, 'TWO@example.com').status_code, 202)
+            self.assertEqual(self.request_mail(fresh, fresh_auth, 'three@example.com').status_code, 202)
+            self.assertEqual([m[0] for m in self.drain()], ['three@example.com'])
+
+            def seen(s, a):
+                return [e['state'] for e in self.client.get(f'/api/v1/submissions/{s}/status', headers=a).json()['emails']]
+
+            self.assertEqual(seen(suppressed, suppressed_auth), seen(fresh, fresh_auth))
+            self.assertEqual(self.sql('SELECT count(*) FROM email_deliveries WHERE submission_id=%s AND recipient_ciphertext IS NOT NULL', (suppressed,))[0][0], 0)
 
     def test_rate_limits_survive_deletion(self):
         with self.enabled():
+            sent = 0
             for _ in range(5):
                 sid, auth = self.upload()
                 self.assertEqual(self.request_mail(sid, auth, 'victim@example.com').status_code, 202)
-                self.assertLessEqual(len(self.drain()), 1)
+                sent += len(self.drain())
                 self.client.delete(f'/api/v1/submissions/{sid}', headers=auth)
-            self.assertEqual(self.count('email_rate_events'), 3)
+            self.assertEqual(sent, 3)
             sid, auth = self.upload()
             codes = [self.request_mail(sid, auth, f'n{i}@example.com').status_code for i in range(4)]
             self.assertEqual(codes, [202, 202, 202, 429])
@@ -336,6 +348,10 @@ class Integration(unittest.TestCase):
         with psycopg.connect(url(self.name, 'ovb_worker')) as conn:
             conn.execute('SELECT ovb_purge()')
         self.assertEqual(self.states(), [('report', 'cancelled', True), ('verify', 'cancelled', True)])
+
+    def test_non_ascii_link_token_is_just_wrong(self):
+        with self.enabled():
+            self.assertEqual(self.client.post('/api/v1/email/verify', json={'token': 'é.é'}).status_code, 404)
 
     def test_signed_webhooks(self):
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
