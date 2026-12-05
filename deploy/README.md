@@ -58,6 +58,18 @@ Take it offline with `docker compose --profile tunnel stop cloudflared`. The sub
 For another TLS proxy in front of `127.0.0.1:8080` instead, replace the two `real_ip` lines in `nginx.conf` with
 that proxy's address and `X-Forwarded-For`, or every visitor shares one rate limit.
 
+## Daily backup and retention
+
+With the checkout at `/opt/open-vps-benchmark`:
+
+```bash
+cp deploy/ovb-nightly.* /etc/systemd/system/ && systemctl daemon-reload && systemctl enable --now ovb-nightly.timer
+systemctl start ovb-nightly.service && ls -l /var/backups/open-vps-benchmark
+```
+
+Keeps seven root-only dumps on the same machine. They do not survive losing it: copy them elsewhere, encrypted,
+and keep a copy of `.env` (without its keys, stored addresses in a restored database cannot be read).
+
 ## E-mail (after approval)
 
 1. Generate this application's two keys. They are **not** from Postal. The first encrypts stored recipient

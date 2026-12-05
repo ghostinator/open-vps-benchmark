@@ -1,0 +1,9 @@
+# Assumes the checkout is at /opt/open-vps-benchmark.
+[Unit]
+Description=Open VPS Benchmark retention and backup
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/open-vps-benchmark/scripts/nightly.sh
