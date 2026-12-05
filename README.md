@@ -1,42 +1,37 @@
-# Open VPS Benchmark: Phase 1 engineering foundation
+# Open VPS Benchmark
 
-This is a **prototype**, not a production-ready benchmark or leaderboard. Native CPU/memory tests are exploratory and must not be compared to Geekbench/STREAM results.
+Local-first VPS benchmarking with consented private uploads, anonymous publication and open methodology.
+**Pre-release: not approved for public deployment.** See [docs/STATUS.md](docs/STATUS.md) for what is tested.
 
-## Local usage
+## Run a benchmark (local only)
+
+Python 3.9+ and no packages. `openssl`, `sysbench`, `fio` and `iperf3` are used if installed; nothing is installed for you.
 
 ```bash
-python3 client/benchmark.py --accept-impact --profile quick --output result.json
+python3 client/benchmark.py --accept-impact --output result.json
 python3 client/benchmark.py --accept-impact --profile standard --disk-dir /safe/scratch --output disk.json
-python3 client/benchmark.py --accept-impact --network-host your-authorized-iperf-server --output net.json
+python3 client/benchmark.py --accept-impact --network-host your-authorized-iperf-server --network-ipv6 --output net.json
+python3 client/manage.py compare result.json disk.json
 ```
 
-Disk requires an installed `fio`, at least 1 GiB free, and explicitly selected scratch directory. Network requires installed `iperf3` and a user-authorized endpoint. No uploads or email are performed by the client. No packages are installed. Do not run on critical production servers without maintenance approval.
+Disk tests need an explicitly chosen scratch directory with at least 1 GiB free. Network tests need an endpoint
+you are authorized to use. Add `--provider` and `--region` to label a result. The benchmark never uploads or
+e-mails. Avoid critical production servers without a maintenance window.
 
-Optional YABS integration requires a separately obtained, inspected local script and its expected SHA256. Current adapter only gathers system info (`-f -i -g -n`) and does not run external YABS tests. It does not provide a complete sandbox: reviewed scripts can still run arbitrary commands. For untrusted scripts, use an isolated VM.
+Optional YABS integration needs a separately obtained, inspected local script and its SHA-256
+(`--yabs-script`, `--yabs-sha256`); it collects system information only (`-f -i -g -n`). This is not a sandbox.
 
-## Postal
+## Share it (optional, each step needs its own consent)
 
-Server-side adapter `client/postal.py` is prepared for `https://app.ghosties.email/api/v1/send/message`, but is not wired to a public endpoint or invoked by benchmarks. Set `POSTAL_BASE_URL=https://app.ghosties.email`, `POSTAL_API_KEY` and `POSTAL_FROM` in a secret store, never the browser or CLI. Before production, implement consent checks, verified recipient flow, encrypted address storage, send-job reconciliation, webhook handling, and rate limits. Do not blindly retry ambiguous timeouts.
+Upload privately, then publish and/or request an e-mail report, from the web page or `client/manage.py`
+([docs/API.md](docs/API.md)).
 
-## Schema
+## Run the server
 
-`db/migrations/001_initial.sql` is a first-pass PostgreSQL migration. Application authorization, RLS/DB grants, consent transaction enforcement, and public-field allowlisting must be completed before exposing the API. Migration is not applied to any database.
+[deploy/README.md](deploy/README.md) covers Compose, upgrades, rollback, TLS, Postal and backups. E-mail is
+disabled by default and the worker does not start unless the `email` profile is selected.
 
-## Tests
+## Documentation
 
-`python3 -m unittest discover -s tests -v`
-
-## Backend deployment starter (not public-launch ready)
-
-```bash
-cp .env.example .env
-mkdir -p secrets
-# Generate a strong password and place the identical value in .env DB_PASSWORD and secrets/db_password.
-chmod 600 .env secrets/db_password
-docker compose up -d --build
-./scripts/init-db.sh
-curl http://127.0.0.1:8000/healthz
-curl http://127.0.0.1:8000/readyz
-```
-
-Do **not** expose port 8000 publicly yet. See `docs/SECURITY.md` and `docs/ROADMAP.md` for blocking release gates. The initial SQL migration must be validated on a disposable PostgreSQL instance before use on a persistent database. Use a reverse proxy with HTTPS and request limits once security gates pass. `client/standard.py` contains opt-in sysbench/OpenSSL/fio/iperf3 modules; integration into CLI profiles and comparable metrics is pending. `CLAUDE.md` and `AGENTS.md` define the next development mission.
+[Methodology](docs/METHODOLOGY.md) · [API](docs/API.md) · [Privacy](docs/PRIVACY.md) ·
+[Security](docs/SECURITY.md) · [Decisions](docs/DECISIONS.md) · [Roadmap](docs/ROADMAP.md) · [Status and tests](docs/STATUS.md)

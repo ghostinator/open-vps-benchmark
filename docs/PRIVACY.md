@@ -1,0 +1,37 @@
+# Data, consent and retention
+
+This describes what the software does. It is not a published privacy notice; one must be written and reviewed
+before public launch (Gate 5).
+
+## Consent
+
+Upload, publication and e-mail are three separate, default-off decisions, each recorded in `consents` in the
+same database transaction as the action. The latest decision per purpose (by sequence number) wins. The public
+view requires both public visibility and a current publication consent.
+
+## What is stored
+
+| Data | Where | Visibility | Removed |
+|---|---|---|---|
+| Complete result (system info, commands, failure reasons, which may name your iperf host; optional YABS system info, which may include network details) | `benchmark_runs` | token holder, database operator | on delete |
+| SHA-256 of the management token | `submissions` | operator | on delete |
+| Published summary: profile, claimed provider/region, architecture, OS family, CPU model, vCPU, RAM rounded to GiB, virtualization, measurements, tool versions | `publications` | everyone | erased on unpublish or delete |
+| Recipient address, AES-256-GCM encrypted | `email_deliveries` | API and worker holding the key | wiped once the send attempt ends, on withdrawal or unsubscribe, 24 h if unconfirmed (by purge) |
+| Recipient HMAC | `email_deliveries`, `email_rate_events` (48 h), `email_suppressions` (permanent) | operator | see left |
+| Delivery rows without addresses | `email_deliveries` | operator | 90 days |
+| Audit events: action, submission id, time | `audit_events` | operator | 365 days |
+| Client IP addresses | proxy and server access logs only | operator | per host log rotation (configure) |
+
+Purge runs hourly while the e-mail worker runs; otherwise schedule `scripts/purge.sh` daily.
+
+## Deletion and backups
+
+Deletion removes the live rows immediately. Rows survive in backups and PostgreSQL WAL until those expire:
+keep backups encrypted, short-lived (suggested 30 days), and re-apply deletions after any restore (there is
+currently no automated deletion ledger for that). Already downloaded or cached public data cannot be recalled.
+Sent e-mail also exists in Postal under Postal's own retention.
+
+## Limits of anonymity
+
+Published results carry no account, address or hostname, but an unusual hardware combination, exact
+measurements and publication time can still be recognisable.

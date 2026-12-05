@@ -1,6 +1,34 @@
 # Architecture decisions
+
+## Foundation
 - Python FastAPI + PostgreSQL + Docker Compose for simple self-hosting; alternative Node stack deferred.
 - Bearer management capabilities for anonymous submissions; optional accounts later.
 - No direct email sends from benchmark client. Postal integration remains backend-only.
 - Conservative public sanitizer; no raw YABS output in public results.
 - Local-only benchmark is default; uploads and publication require separate opt-in.
+
+## Secure platform (0.4.0)
+
+| Decision | Why | Alternatives not taken |
+|---|---|---|
+| Audited `SECURITY DEFINER` functions; login roles have no table rights | Capability tokens are checked next to the data; small auditable surface | Row-level security (needs per-request session variables, easy to bypass by mistake); trusting the application role |
+| `search_path = pg_catalog, public, pg_temp`, PUBLIC execute and TEMP revoked | Prevents object shadowing in definer functions | |
+| Plain SQL migrations applied by `scripts/init-db.sh`, tracked in `schema_migrations` | One small script; works inside the database container | Alembic or Flyway (new dependency and toolchain) |
+| Consent ordered by identity column | `now()` ties within a transaction and the old tiebreak was a random UUID | Timestamps |
+| 002 deletes orphaned runs and withdraws old publications | Both may hold data users believed removed or never meant to publish | Re-sanitising old JSON in SQL |
+| Delete removes the run (cascade) | The result lives there | Soft delete |
+| One typed result model (schema 0.3.0) drives validation, publication and ranking; 0.2.0 uploads rejected | The old shape carried untyped fio output and hosts; no server had been deployed | Accepting both shapes |
+| Separate publication id; uniform 404 | Public pages never reveal the id used for management; no existence oracle | |
+| Optional client-generated token for idempotent upload | A lost response neither duplicates nor orphans a result; the unique hash does the work | Idempotency-key table |
+| No composite score; per-metric ranking; network never ranked | Honest comparability | Weighted index (the `scoring_methods` and `leaderboard_snapshots` tables stay unused until one is justified) |
+| `benchmark_metrics` not populated; queries read published JSONB | Small data, one source of truth | Normalised copy; add with indexes if queries slow down |
+| Measurement logic only in `client/standard.py`; metric names changed (`disk` -> `disk_randread_4k`, ...) | Removed duplicate fio/iperf code that disagreed on sender vs receiver throughput | |
+| iperf3 throughput is receiver side | Bytes that arrived | Sender side |
+| Static HTML/JS served by the API, hash routing | No build step or supply chain; secrets stay in fragments; strict CSP | React/Vite |
+| E-mail: double opt-in per request, AES-256-GCM plus HMAC blind index, HMAC-derived link tokens | Nothing to look up or leak beyond keys; rate limits and suppression need deterministic matching | Remembered verified recipients; storing random tokens; worker-only asymmetric decryption (stronger, later) |
+| At most five attempts only when Postal provably never received the request; otherwise `unknown` | Avoids duplicate mail | Retry on timeout |
+| Database queue with `FOR UPDATE SKIP LOCKED` | Already have PostgreSQL | Redis/Celery |
+| Over-limit and suppressed recipients accepted silently; owners see only the report request state | A submitter must not learn facts about a third party | Explicit errors |
+| nginx for edge limits | Standard, no code | In-process limiter (per-process, loses state) |
+| No database pool, ORM or async database layer | Not needed at this scale | Add `psycopg_pool` under load |
+| `cryptography` added | AES-GCM and webhook RSA verification are not in the standard library | Hand-rolled primitives (never) |

@@ -1,11 +1,40 @@
-# Security and privacy gates
-- Current API uses high-entropy bearer management tokens; TLS and strict log redaction are required. Tokens are shown only once.
-- PostgreSQL application role currently owns schema and lacks least-privilege role separation. This must be fixed before public deployment.
-- API has no edge rate limits or request body size middleware. Add before exposing.
-- Public sanitizer is intentionally conservative and excludes most measurements. Implement typed metric allowlists, not arbitrary nested JSON.
-- Email endpoint intentionally returns 501 until verified recipient, encryption at rest, consent, rate limits, durable queue, worker and delivery reconciliation exist.
-- Deletion endpoint removes submission but leaves run; implement full privacy deletion cascade/retention policies before public release.
-- The SQL migration has not been validated against live PostgreSQL in this environment.
-- Do not run YABS from untrusted scripts on production hosts, even with a checksum; checksum only verifies bytes against a known expected digest.
-- Current client CPU and memory tests are exploratory, not cross-provider standardized metrics. fio/iperf need controlled reference methodology and test fixtures.
-- No actual Postal API call has been made. Configure Postal server key only on backend worker after approval.
+# Security model and release gates
+
+## Controls in place (tested; see docs/STATUS.md)
+
+* The API logs in as `ovb_api`: execute on specific `SECURITY DEFINER` functions and `SELECT` on the filtered
+  view `public_results`. No table access. The worker (`ovb_worker`) can only claim, finish and purge. Tables
+  belong to the non-login `ovb_owner`. The `benchmark` superuser is for migrations and operators.
+* Every owner operation checks the token hash inside the database under a row lock; failures are indistinguishable.
+* Uploads are validated against a closed schema and metric registry; the public document is built field by field.
+* Streamed body limit in the app; request, connection and write rate limits in `deploy/nginx.conf`, which
+  overwrites `X-Forwarded-For`. The API trusts forwarded headers only from the proxy's fixed address.
+* Strict CSP, no third-party assets, untrusted strings rendered as text only; CSV formula neutralisation.
+* Management and e-mail link tokens live in URL fragments and headers/bodies, never in request URLs.
+* E-mail: double opt-in, encryption at rest, per-recipient (3/24 h), per-submission (3/24 h) and global daily
+  caps that survive deletion; suppression and bounce handling; the API never holds the Postal key; the Postal
+  host is pinned and redirects are refused; ambiguous sends are never retried automatically.
+* Hardened containers (read only, no capabilities, non-root API/worker), database on an internal network with no
+  published port, images pinned by digest, Python packages pinned by hash.
+
+## Accepted risks
+
+* A compromised API process holds the e-mail key and database login: it could read addresses still awaiting
+  delivery and call any function the API can, including publishing content for tokens it observes. An
+  asymmetric scheme where only the worker decrypts would narrow the first.
+* Anyone can upload and publish invented results. Moderation is manual (deploy/README.md).
+* Abuse controls are per IP at the proxy plus the e-mail caps. A distributed attacker can fill storage; monitor
+  disk and add a global upload cap or proof of work if it happens. The global e-mail cap can be exhausted by an
+  abuser, delaying legitimate mail.
+* Request bodies are buffered up to 300 KiB per connection; the proxy bounds connections and read time.
+* Self-hosters who run the API without the proxy get no rate limiting.
+* YABS: a checksum proves which bytes run, not that they are safe. Do not use unreviewed scripts on important hosts.
+
+## Blocking public exposure
+
+1. Brandon's approval to deploy, and separately to enable e-mail.
+2. HTTPS in front of the proxy with real-client-IP configured (deploy/README.md).
+3. Independent security review and a privacy notice review.
+4. Load test on the target host; monitoring and alerting; log retention settings.
+5. Scheduled encrypted off-host backups and a restore drill there.
+6. Real Postal verification: API call, sender domain (SPF/DKIM/DMARC), webhook signature with the server's key.

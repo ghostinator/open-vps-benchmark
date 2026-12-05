@@ -1,0 +1,56 @@
+# Methodology (scoring version 1, result schema 0.3.0)
+
+All results are **self-reported and unverified**. The client runs on a machine the submitter controls.
+
+## Profiles
+
+| Profile | Seconds per sample | Samples | fio file | fio tests | iperf3 UDP |
+|---|---|---|---|---|---|
+| quick | 2 | 3 | 64 MiB | randread 4k, randwrite 4k, randrw 4k | no |
+| standard | 5 | 3 | 128 MiB | quick + read 1m, write 1m | yes |
+| extended | 15 | 5 | 256 MiB | standard + randread 64k | yes |
+
+`cpu_python_sha256` always takes 3 samples. Each record stores the median of every value, the samples of the
+primary value, their coefficient of variation (population standard deviation / mean), the tool version and the
+command (scratch path, target host and port replaced by placeholders). Load average and Linux CPU steal are
+recorded across the whole run.
+
+## Commands and method versions
+
+| Metric | Method version | Command / procedure | Primary value |
+|---|---|---|---|
+| cpu_sysbench_single / multi | sysbench-cpu-prime20000-v1 | `sysbench cpu --threads=1\|nproc --time=S --cpu-max-prime=20000 run` | events/s |
+| cpu_openssl_aes256gcm | openssl-aes256gcm-16k-v1 | `openssl speed -mr -elapsed -seconds S -bytes 16384 -evp aes-256-gcm` (single process) | bytes/s |
+| cpu_zlib | zlib-level6-v1 | Python `zlib.compress(level=6)` on a fixed pseudo-random word corpus (seed 1), one thread | input bytes/s |
+| memory_sysbench_read / write | sysbench-memory-seq-1m-v1 | `sysbench memory --threads=1 --time=S --memory-block-size=1M --memory-total-size=1024T --memory-oper=read\|write --memory-access-mode=seq run` | MiB/s |
+| disk_* | fio-q1-direct-v1 | `fio --name=ovb --filename=<scratch>/fio.dat --size=N --rw=R --bs=B --ioengine=sync --direct=1 --iodepth=1 --numjobs=1 --time_based=1 --runtime=S --group_reporting=1 --output-format=json --eta=never` | IOPS, bandwidth, completion latency p50/p95/p99 |
+| disk_randrw_4k | fio-randrw-4k-70read-q1-v1 | as above with `--rw=randrw --rwmixread=70` | read_* and write_* |
+| network_tcp_{upload,download}_{ipv4,ipv6} | iperf3-tcp-single-stream-v1 | `iperf3 -c <target> -p <port> -t S -J -4\|-6 [-R]` | receiver bits/s; sender retransmits; mean RTT (Linux) |
+| network_udp_ipv4 | iperf3-udp-10mbit-v1 | `iperf3 ... -4 -u -b 10M` | jitter, loss % |
+| network_dns (private) | dns-getaddrinfo-v1 | time of `getaddrinfo(target)`, resolver cache included | ms |
+| network_tls (private) | tls-handshake-v1 | TLS handshake after TCP connect to `--tls-host`, certificate verified | ms |
+| cpu_steal | proc-stat-systemwide-v1 | steal / total jiffies from `/proc/stat` over the run | fraction |
+| cpu_python_sha256 (exploratory, private) | python-sha256-loop-v1 | SHA-256 of a 72 KiB buffer in a Python loop | iterations/s |
+| memory_page_touch (exploratory, private) | python-page-touch-v1 | write one byte per 4 KiB page | pages/s |
+| yabs (private) | yabs-system-info-only-v1 | `yabs.sh -f -i -g -n -w out.json` from a local script matching `--yabs-sha256` | system information |
+
+Changing a command or parser requires a new method version in `client/standard.py` and `api/models.py`.
+
+## Scoring and ranking
+
+* **No composite score.** Weighting unlike measurements hides the trade-offs and invites gaming.
+* A leaderboard ranks one value of one metric, within one profile and one method version, by the median.
+* Network metrics are published but never ranked or compared as percentages: endpoints differ.
+* History buckets public results by **week of publication**. It describes the submission population,
+  not one machine over time. To track your own machine, keep result files and run `client/manage.py compare`.
+
+## Known limitations
+
+* Provider, region, hardware and every number are claims. Nothing detects fabricated or repeated submissions.
+* Ranking does not separate tool builds: OpenSSL releases, CPU features and zlib vs zlib-ng change results.
+  The tool version is published next to each result.
+* fio files are small and queue depth is 1; hypervisor or controller caches can dominate. Not a durability or
+  sustained-write test. Time-based writes add wear and can disturb production I/O.
+* sysbench memory throughput is not STREAM. **No memory latency measurement exists yet.**
+* iperf3 is single-stream; DNS/TLS timings include the path to an arbitrary host.
+* Geekbench and YABS disk/network tests are not integrated.
