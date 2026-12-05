@@ -98,7 +98,7 @@ A failed upload leaves the unit failed (`systemctl --failed`).
 
    Back both up securely. Changing them strands queued mail and breaks unsubscribe links and suppressions.
    Then set `EMAIL_ENABLED=1`, `PUBLIC_BASE_URL` (the https address of this benchmark site, **not** of Postal; e-mail links use it), `POSTAL_API_KEY` (an API
-   credential created on your mail server in the Postal web interface) and `POSTAL_FROM` (an address on a domain
+   credential created on your mail server in the Postal web interface) and `POSTAL_FROM` (optionally `"Name <address>"`; an address on a domain
    verified for that mail server).
 2. Webhooks. On the **Postal** host, print the public half of Postal's signing key. In a standard Docker install
    the file is `/opt/postal/config/signing.key` on the host (mounted into the containers as `/config`), and the

@@ -291,7 +291,7 @@ class Integration(unittest.TestCase):
             self.assertEqual(self.client.post('/api/v1/email/verify', json={'token': token}).status_code, 410)
             second = self.drain()
             self.assertEqual((len(second), second[0][0]), (1, 'person@example.com'))
-            self.assertIn('cpu_openssl_aes256gcm', second[0][1])
+            self.assertIn('AES-256-GCM encryption', second[0][1])
             self.assertEqual(self.states(), [('report', 'accepted', True), ('verify', 'accepted', True)])
             self.assertEqual(self.drain(), [])
 

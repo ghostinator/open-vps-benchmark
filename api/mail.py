@@ -1,5 +1,6 @@
 """Recipient encryption, blind index, signed e-mail links and message text."""
-import base64, hashlib, hmac, os, re, secrets
+import base64, hashlib, hmac, json, os, re, secrets
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -76,13 +77,77 @@ def verification_message(report_id, rhash):
             'If not, ignore this message and nothing else will be sent.' + _footer(rhash))
 
 
+NAMES = json.loads((Path(__file__).parent / 'web' / 'names.json').read_text())  # shared with the web pages
+CATEGORIES = (('cpu', 'CPU'), ('memory', 'Memory'), ('disk', 'Disk'), ('network', 'Network'))
+
+
+def metric_name(name):
+    public = re.fullmatch(r'network_public_([a-z]+)_(tcp_upload|tcp_download|udp)_ipv4', name)
+    if not public:
+        return NAMES['metrics'].get(name, name)
+    kind = {'tcp_upload': 'upload', 'tcp_download': 'download', 'udp': 'UDP quality'}[public[2]]
+    return f"{NAMES['cities'].get(public[1], public[1])}, {kind}"
+
+
+def value_name(key):
+    side = re.fullmatch(r'(read|write)_(.+)', key)  # the mixed disk test prefixes each value with its side
+    return f'{side[1].title()} {value_name(side[2]).lower()}' if side else NAMES['values'].get(key, key)
+
+
+def amount(key, value):
+    """Same units as format() in web/app.js."""
+    def n(v, digits=2, unit=''):
+        text = f'{v:,.{digits}f}'
+        return (text.rstrip('0').rstrip('.') if digits else text) + unit
+    if key.endswith('bandwidth_bytes_per_second'):
+        return n(value / 1048576, unit=' MiB/s')
+    if key.endswith('bytes_per_second'):
+        return n(value / 1e6, unit=' MB/s')
+    if key == 'bits_per_second':
+        return n(value / 1e6, unit=' Mbit/s')
+    if key.startswith('extra_latency'):
+        return n(value, 1, ' ns')
+    if key.endswith('_ns'):
+        return n(value / 1000, unit=' \u00b5s')
+    if key.endswith('_ms'):
+        return n(value, 3, ' ms')
+    if key == 'mib_per_second':
+        return n(value, unit=' MiB/s')
+    if key.endswith('fraction'):
+        return n(value * 100, 3, ' %')
+    if key.endswith('percent'):
+        return n(value, 3, ' %')
+    if key.endswith('iops'):
+        return n(value, 0, ' IOPS')
+    if key.endswith('_per_second'):
+        return n(value, unit=f" {key.split('_')[0]}/s")
+    return n(value)
+
+
 def report_message(result, public_id, rhash):
-    lines = [f'Profile: {result.get("profile")}', '']
-    for name, metric in sorted(result.get('metrics', {}).items()):
-        values = metric.get('values') or {}
-        if metric.get('status') == 'ok' and values:
-            lines.append(name + ': ' + ', '.join(f'{k}={v:,.2f}' for k, v in sorted(values.items())))
-    if public_id:
-        lines += ['', f'Public page: {base_url()}/#/r/{public_id}']
-    return ('Your Open VPS Benchmark report',
-            'Self-reported measurements; not independently verified.\n\n' + '\n'.join(lines) + _footer(rhash))
+    """Only registry names, numbers and the date: nothing a submitter typed is put into mail."""
+    system = result.get('system') or {}
+    size = []
+    if system.get('vcpu_count'):
+        size.append(f"{int(system['vcpu_count'])} vCPU")
+    if system.get('ram_bytes'):
+        size.append(f"{round(system['ram_bytes'] / 2**30)} GiB RAM")
+    day = re.match(r'\d{4}-\d{2}-\d{2}', str(result.get('timestamp_utc', '')))
+    lines = ['Hello,', '', 'Here is the Open VPS Benchmark report that you asked for and confirmed.', '',
+             f"Test run: {day[0] if day else 'date unknown'} (UTC), {result.get('profile')} profile"]
+    if size:
+        lines.append(f"Server: {', '.join(size)}")
+    measured = sorted((name, m['values']) for name, m in (result.get('metrics') or {}).items()
+                      if m.get('status') == 'ok' and m.get('values'))
+    for prefix, label in CATEGORIES:
+        group = [item for item in measured if item[0].startswith(prefix + '_')]
+        if group:
+            lines += ['', label, '-' * len(label)]
+        for name, values in group:
+            lines.append(metric_name(name))
+            lines += [f'    {value_name(key)}: {amount(key, value)}' for key, value in sorted(values.items())]
+    lines += ['', 'These numbers come from the machine that ran the test and have not been verified.',
+              f'How each test works: {base_url()}/#/methodology', '',
+              f'Public page: {base_url()}/#/r/{public_id}' if public_id
+              else 'This result was not published when this report was written.']
+    return 'Your Open VPS Benchmark report', '\n'.join(lines) + _footer(rhash)

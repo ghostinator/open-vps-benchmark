@@ -1,22 +1,41 @@
-"""The web UI's plain-language names must keep up with the metric registry."""
-import pathlib, re, unittest
+"""Plain-language names (web pages and e-mailed report) must keep up with the metric registry."""
+import json, os, pathlib, re, unittest
+from unittest import mock
 
+from api import mail
 from api.models import METRICS
+from tests.sample import result
+from tests.test_postal import ENV
 
-JS = (pathlib.Path(__file__).resolve().parents[1] / 'api/web/app.js').read_text()
+WEB = pathlib.Path(__file__).resolve().parents[1] / 'api/web'
+JS = (WEB / 'app.js').read_text()
 
 
-def block(name):
-    return re.search(rf'const {name} = \{{(.*?)\}};', JS, re.S).group(1)
+NAMES = json.loads((WEB / 'names.json').read_text())
 
 
 class Names(unittest.TestCase):
     def test_every_metric_value_and_location_has_a_name(self):
         for metric, spec in METRICS.items():
             public = re.match(r'network_public_([a-z]+)_', metric)
-            self.assertRegex(block('CITIES' if public else 'METRIC_NAMES'), rf'\b{public.group(1) if public else metric}:')
+            self.assertIn(public[1] if public else metric, NAMES['cities' if public else 'metrics'])
             for key in spec['values']:
-                self.assertRegex(block('VALUE_NAMES'), rf"\b{re.sub('^(read|write)_', '', key)}:")
+                self.assertIn(re.sub('^(read|write)_', '', key), NAMES['values'])
+
+    def test_report_is_readable_and_carries_nothing_the_submitter_typed(self):
+        data = result()
+        data['system']['os'] = 'visit evil.example'
+        data['metrics']['disk_randrw_4k'] = {'status': 'ok', 'values': {'read_iops': 41000.4, 'write_latency_p99_ns': 320000.0}}
+        data['metrics']['network_public_nyc_tcp_download_ipv4'] = {'status': 'ok', 'values': {'bits_per_second': 9.4e8}}
+        with mock.patch.dict(os.environ, ENV):
+            subject, body = mail.report_message(data, None, 'hash')
+        for expected in ('Test run: 2026-01-01 (UTC), quick profile', 'Server: 4 vCPU, 8 GiB RAM', 'AES-256-GCM encryption',
+                         'Throughput: 0 MB/s', 'Read operations per second: 41,000 IOPS', 'Write latency, 99th percentile: 320 \u00b5s',
+                         'New York, download', 'Speed: 940 Mbit/s', '/#/methodology', '/#/unsubscribe/', 'not published'):
+            self.assertIn(expected, body)
+        for banned in ('cpu_', 'bytes_per_second', 'evil', 'ExampleHost', 'Xeon', 'SECRET', 'iperf.internal'):
+            self.assertNotIn(banned, body)
+        self.assertEqual(mail.amount('bytes_per_second', 8750001544.28), '8,750 MB/s')
 
     def test_no_markup_injection_or_inline_style(self):
         for banned in ('innerHTML', 'insertAdjacentHTML', "setAttribute('style'", 'style:'):
