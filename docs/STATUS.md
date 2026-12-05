@@ -1,7 +1,7 @@
 # Component status
 
 Verified on macOS with PostgreSQL 16 (local tests), PostgreSQL 17 (Compose smoke test, on Colima) and a pinned
-Debian container (real tools). Nothing has been deployed. One approved test e-mail has been sent through Postal.
+Debian container (real tools). One instance was deployed on 2026-12-05 (Debian 13, x86-64) behind a Cloudflare Tunnel.
 
 | Component | State | Evidence / gap |
 |---|---|---|
@@ -22,7 +22,8 @@ Debian container (real tools). Nothing has been deployed. One approved test e-ma
 | Postal send API | Accepting | 2026-12-05: one confirmation message accepted from a local instance. Cloudflare in front of Postal rejects Python's default User-Agent (error 1010), so the adapter sends its own |
 | Postal webhooks | **Untested against Postal** | signature tested with a locally generated key; needs a publicly reachable site |
 | Compose stack, proxy limits, backup/restore | Working locally | `scripts/smoke.sh` |
-| Cloudflare Tunnel profile | Untested against Cloudflare | visitor-address handling covered by the Compose smoke test; no live tunnel yet |
+| Cloudflare Tunnel profile | Working on the hosted instance | Compose smoke test on the host; public readiness, HTTPS redirect, visitor addresses, CLI upload and delete, unsigned webhook rejected, recovery after reboot. Cloudflare injects its own scripts unless disabled; the CSP blocks them |
+| Daily retention and backup timer | Working | run once on the host; dump listed with pg_restore. Same-machine copies only; no restore from them yet |
 | CI workflow | Passing | first GitHub run 2026-12-05 on x86-64: tests, real-tool check and Compose smoke test (run 47540363738). Debian package pins will break at a point release and need updating |
 | TLS, monitoring, load test, off-host backups, privacy notice | Not done | Gate 5 |
 | STREAM, Geekbench, YABS benchmarks | Not implemented | |

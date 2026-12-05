@@ -32,9 +32,11 @@
 
 ## Blocking public exposure
 
+The owner approved hosting one instance on 2026-12-05 with items 3 to 6 still open in part.
+
 1. Brandon's approval to deploy, and separately to enable e-mail.
 2. HTTPS with real-client-IP: provided by the optional Cloudflare Tunnel profile (Cloudflare terminates TLS and
-   can read traffic); not yet verified on a live tunnel.
+   can read traffic); verified on the hosted instance.
 3. Independent security review and a privacy notice review.
 4. Load test on the target host; monitoring and alerting; log retention settings.
 5. Scheduled encrypted off-host backups and a restore drill there.

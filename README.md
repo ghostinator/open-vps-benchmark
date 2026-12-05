@@ -1,7 +1,7 @@
 # Open VPS Benchmark
 
 Local-first VPS benchmarking with consented private uploads, anonymous publication and open methodology.
-**Pre-release: not approved for public deployment.** See [docs/STATUS.md](docs/STATUS.md) for what is tested.
+**Pre-release:** launch work is still open. See [docs/STATUS.md](docs/STATUS.md) for what is tested.
 
 ## Run a benchmark (local only)
 
