@@ -30,7 +30,10 @@ def tool_version(tool):
         return None
     try:
         out = execute([tool, 'version' if tool == 'openssl' else '--version'], 10)
-        return clean(out.splitlines()[0], extra=':') or None
+        line = out.splitlines()[0]
+        if tool == 'openssl':
+            line = line.split(' (Library:')[0]  # repeats the version and would be truncated
+        return clean(line, extra=':') or None
     except FAILURES:
         return None
 

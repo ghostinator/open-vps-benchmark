@@ -16,6 +16,6 @@ jobs:
       - name: Tests against a throwaway PostgreSQL
         run: PG_BIN=/usr/lib/postgresql/16/bin PYTHON="$PWD/.venv/bin/python" sh scripts/test.sh -v
       - name: Real benchmark tools
-        run: sh tests/tools/check.sh
+        run: PYTHON="$PWD/.venv/bin/python" sh tests/tools/check.sh
       - name: Compose smoke test
         run: PYTHON="$PWD/.venv/bin/python" sh scripts/smoke.sh

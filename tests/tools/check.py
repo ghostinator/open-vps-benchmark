@@ -1,20 +1,17 @@
-"""Runs every profile's tools once, briefly, against a loopback iperf3 server. Fails unless all succeed."""
-import json, subprocess, sys, tempfile, time
+"""Runs the real client end to end on Linux, briefly, against a loopback iperf3 server.
+Prints the result file on stdout so the host can validate it against the server schema."""
+import json, pathlib, subprocess, sys, time
 
 sys.path.insert(0, '/home/bench/client')
 import benchmark
 
-server = subprocess.Popen(['iperf3', '-s', '-B', '127.0.0.1', '-p', '5201'], stdout=subprocess.DEVNULL)
+server = subprocess.Popen(['iperf3', '-s', '-B', '127.0.0.1', '-p', '5201'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 time.sleep(1)
-cfg = {**benchmark.PROFILES['extended'], 'seconds': 1, 'repeats': 1, 'disk_mib': 16, 'memory_mib': 8}
-args = benchmark.parser().parse_args(['--accept-impact', '--disk-dir', '/scratch',
-                                      '--network-host', '127.0.0.1'])
-metrics = benchmark.collect(args, cfg)
+benchmark.PROFILES['extended'] = {**benchmark.PROFILES['extended'], 'seconds': 1, 'repeats': 1, 'disk_mib': 16, 'memory_mib': 8}
+output = pathlib.Path('/scratch/out.json')
+real_stdout, sys.stdout = sys.stdout, sys.stderr
+benchmark.main(['--accept-impact', '--profile', 'extended', '--disk-dir', '/scratch', '--network-host', '127.0.0.1',
+                '--output', str(output)])
+sys.stdout = real_stdout
 server.terminate()
-bad = {n: m for n, m in metrics.items() if m['status'] != 'ok'}
-print(json.dumps({n: {k: round(v, 3) for k, v in m.get('values', {}).items()} for n, m in metrics.items()}, indent=1))
-for name, m in metrics.items():
-    if name in ('disk_randread_4k', 'cpu_sysbench_single'):
-        print(name, m.get('tool_version'), m.get('command'))
-print('FAILED:', json.dumps(bad, indent=1) if bad else 'none', file=sys.stderr)
-sys.exit(1 if bad else 0)
+print(output.read_text())

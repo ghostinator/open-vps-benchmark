@@ -1,5 +1,6 @@
 #!/bin/sh
-# Build the pinned tool image and exercise the real fio, sysbench, openssl and iperf3 modules. Needs Docker.
+# Build the pinned tool image, run the real client in it and validate its output with the server schema.
+# Needs Docker, and PYTHON with requirements.txt installed.
 set -eu
 cd "$(dirname "$0")/../.."
 # Separate build context: the root .dockerignore deliberately excludes client/ from the server image.
@@ -10,4 +11,5 @@ mkdir "$context/client"
 cp client/*.py "$context/client/"
 docker build -t ovb-toolcheck "$context" > "$context/build.log" 2>&1 || { tail -30 "$context/build.log" >&2; exit 1; }
 # tmpfs scratch: parser/command check only (needs >1 GiB "free"), not a storage measurement. Requires Linux >= 6.6 for O_DIRECT.
-docker run --rm -i --tmpfs /scratch:rw,size=1500m,mode=1777 ovb-toolcheck python - < tests/tools/check.py
+docker run --rm -i --tmpfs /scratch:rw,size=1500m,mode=1777 ovb-toolcheck python - < tests/tools/check.py > "$context/result.json"
+"${PYTHON:-python3}" -m tests.tools.validate < "$context/result.json"
