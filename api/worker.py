@@ -33,6 +33,7 @@ def process_one(conn, send=postal.send_report):
             outcome = 'accepted'
             message_id = str(data.get('message_id', ''))[:200] or None
         except postal.PostalError as exc:
+            log.warning('delivery %s: %s', delivery_id, exc)  # fixed text and Postal's error code, never addresses
             outcome = exc.outcome
         except Exception:
             outcome = 'unknown'  # we cannot prove it was not sent

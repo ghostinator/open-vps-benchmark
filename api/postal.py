@@ -1,5 +1,5 @@
 """Server-side only Postal adapter. One attempt per call; callers decide whether a retry is safe."""
-import json, os, socket, ssl, urllib.error, urllib.request
+import json, os, re, socket, ssl, urllib.error, urllib.request
 
 POSTAL_HOST = 'https://app.ghosties.email'
 USER_AGENT = 'open-vps-benchmark/0.4'  # the Cloudflare proxy rejects Python's default (error 1010)
@@ -46,5 +46,7 @@ def send_report(recipient, subject, body, tag=None, opener=None):
     except (OSError, ValueError):
         raise PostalError('unknown', 'Postal response missing or unreadable') from None
     if not isinstance(payload, dict) or payload.get('status') != 'success':
-        raise PostalError('failed', 'Postal rejected message')
+        data = payload.get('data') if isinstance(payload, dict) else None
+        code = data.get('code') if isinstance(data, dict) else None  # e.g. AccessDenied; letters only, safe to log
+        raise PostalError('failed', f'Postal rejected message ({re.sub("[^A-Za-z]", "", str(code))[:40]})')
     return payload.get('data') or {}

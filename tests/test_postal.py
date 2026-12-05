@@ -46,6 +46,8 @@ class Postal(unittest.TestCase):
         self.assertEqual(self.outcome(error=http(502)), 'unknown')
         self.assertEqual(self.outcome(error=http(302)), 'failed')  # redirect is refused, not followed
         self.assertEqual(self.outcome(payload={'status': 'error'}), 'failed')
+        with self.assertRaisesRegex(postal.PostalError, r'\(UnauthenticatedFromAddress\)$'):
+            self.send(payload={'status': 'error', 'data': {'code': 'UnauthenticatedFromAddress', 'message': 'a@example.com'}})
 
     def test_host_is_pinned(self):
         with mock.patch.dict(os.environ, {'POSTAL_BASE_URL': 'https://evil.example'}):
