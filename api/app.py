@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
@@ -441,9 +441,21 @@ def export(limit: int = Query(500, ge=1, le=1000), offset: int = Query(0, ge=0, 
     return Response(out.getvalue(), media_type='text/csv', headers={'Content-Disposition': 'attachment; filename="ovb-results.csv"'})
 
 
+def _index_page():
+    """Fingerprint the script and stylesheet addresses: a CDN may tell browsers to cache them for hours whatever we send."""
+    page = (WEB / 'index.html').read_text()
+    for name in ('app.js', 'style.css'):
+        digest = hashlib.sha256((WEB / name).read_bytes()).hexdigest()[:12]
+        page = page.replace(f'"/static/{name}"', f'"/static/{name}?v={digest}"')
+    return page
+
+
+INDEX = _index_page()
+
+
 @app.get('/', include_in_schema=False)
 def index():
-    return FileResponse(WEB / 'index.html')
+    return HTMLResponse(INDEX)
 
 
 app.mount('/static', StaticFiles(directory=WEB), name='static')

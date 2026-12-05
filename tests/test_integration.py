@@ -2,7 +2,7 @@
 
 Requires a DISPOSABLE cluster (roles are cluster-wide): OVB_TEST_DISPOSABLE_PG=1 plus PGHOST/PGUSER of a superuser.
 """
-import base64, json, os, pathlib, socket, subprocess, sys, tempfile, time, unittest, uuid, urllib.request
+import base64, hashlib, json, os, pathlib, re, socket, subprocess, sys, tempfile, time, unittest, uuid, urllib.request
 from unittest import mock
 
 import psycopg
@@ -230,7 +230,10 @@ class Integration(unittest.TestCase):
         page = self.client.get('/')
         self.assertIn("default-src 'self'", page.headers['content-security-policy'])
         self.assertIn('max-age=', page.headers['strict-transport-security'])
-        self.assertEqual(self.client.get('/static/app.js').status_code, 200)
+        for name in ('app.js', 'style.css'):  # fingerprinted, so a cache cannot pair a new page with an old asset
+            address = re.search(rf'"(/static/{name}\?v=[0-9a-f]{{12}})"', page.text).group(1)
+            asset = self.client.get(address)
+            self.assertEqual(address[-12:], hashlib.sha256(asset.content).hexdigest()[:12])
         self.assertEqual(self.client.get('/static/fonts/archivo-latin.woff2').headers['content-type'], 'font/woff2')
         for asset in ('mark.svg', 'contours.svg'):
             self.assertEqual(self.client.get('/static/' + asset).headers['content-type'], 'image/svg+xml')
