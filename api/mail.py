@@ -124,8 +124,13 @@ def amount(key, value):
     return n(value)
 
 
+def unlinkable(text):
+    """Submitted names in plain-text mail must not become links: split anything shaped like a domain or URL."""
+    return re.sub(r'(?<=\w)\.(?=\w{2})|[/@:]+', ' ', str(text or '')).strip()[:80]
+
+
 def report_message(result, public_id, rhash):
-    """Only registry names, numbers and the date: nothing a submitter typed is put into mail."""
+    """Metrics use registry names and numbers. Provider, region and network are the only submitted text."""
     system = result.get('system') or {}
     size = []
     if system.get('vcpu_count'):
@@ -135,6 +140,13 @@ def report_message(result, public_id, rhash):
     day = re.match(r'\d{4}-\d{2}-\d{2}', str(result.get('timestamp_utc', '')))
     lines = ['Hello,', '', 'Here is the Open VPS Benchmark report that you asked for and confirmed.', '',
              f"Test run: {day[0] if day else 'date unknown'} (UTC), {result.get('profile')} profile"]
+    for label, value in (('Provider (as entered)', result.get('provider')), ('Region (as entered)', result.get('region'))):
+        if unlinkable(value):
+            lines.append(f'{label}: {unlinkable(value)}')
+    if system.get('network_asn'):
+        network = f"AS{int(system['network_asn'])}"
+        name = unlinkable(system.get('network_name'))
+        lines.append(f'Network (IP lookup): {name} ({network})' if name else f'Network (IP lookup): {network}')
     if size:
         lines.append(f"Server: {', '.join(size)}")
     measured = sorted((name, m['values']) for name, m in (result.get('metrics') or {}).items()

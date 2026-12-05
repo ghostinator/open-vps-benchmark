@@ -11,6 +11,9 @@ Debian container (real tools). One instance was deployed on 2026-12-05 (Debian 1
 | Validation and body limits | Working | integration tests |
 | Public API: list, ranking, history, compare, CSV | Working | integration tests. History tested with one week of data only |
 | Web interface | Working, manually checked | Chromium on a local server with example data and with none: desktop and 360 px, light and dark, keyboard focus, no console CSP errors; upload, publish, e-mail request (disabled there), unpublish, delete. Name coverage is tested; layout is not. No screen-reader audit, one browser engine |
+| Network lookup (`--detect-network`) | Working | mocked tests; one live RIPEstat lookup from a macOS home connection; not run from a VPS. The AS number and name path was shown on pages with example data |
+| Readable e-mailed report | Working | 2026-12-05: delivered from the hosted instance and read by the operator. The provider, region and network lines added afterwards are only unit-tested |
+| Provider and region boxes on the upload page | Working, manually checked | Chromium, local server: rejected characters, upload, publish |
 | `client/manage.py` | Working | end-to-end test against a live server (upload, publish, delete) |
 | Native OpenSSL, zlib, Python tests | Working | real runs |
 | sysbench, tinymembench, fio, iperf3, CPU steal, Linux system info | Working in a Linux/arm64 container | `tests/tools/check.sh` runs the real client and validates its output with the server schema; fio used tmpfs scratch (command check, not a measurement). iperf3 over loopback only |

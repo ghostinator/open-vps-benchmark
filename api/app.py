@@ -430,11 +430,11 @@ def export(limit: int = Query(500, ge=1, le=1000), offset: int = Query(0, ge=0, 
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(['id', 'published_at', 'profile', 'provider', 'region', 'architecture', 'os', 'cpu_model', 'vcpu_count',
-                     'ram_gib', 'metric', 'method', 'value_key', 'value'])
+                     'ram_gib', 'network_asn', 'network_name', 'metric', 'method', 'value_key', 'value'])
     for item in listing(limit, offset, profile, provider, region):
         r, s = item['result'], item['result'].get('system', {})
         head = [item['id'], item['published_at'], r.get('profile'), r.get('provider'), r.get('region'), s.get('architecture'),
-                s.get('os'), s.get('cpu_model'), s.get('vcpu_count'), s.get('ram_gib')]
+                s.get('os'), s.get('cpu_model'), s.get('vcpu_count'), s.get('ram_gib'), s.get('network_asn'), s.get('network_name')]
         for name, m in sorted(r.get('metrics', {}).items()):
             for key, value in sorted(m['values'].items()):
                 writer.writerow([csv_cell(v) for v in (*head, name, m['method'], key)] + [value])

@@ -31,11 +31,20 @@ class Names(unittest.TestCase):
             subject, body = mail.report_message(data, None, 'hash')
         for expected in ('Test run: 2026-01-01 (UTC), quick profile', 'Server: 4 vCPU, 8 GiB RAM', 'AES-256-GCM encryption',
                          'Throughput: 0 MB/s', 'Read operations per second: 41,000 IOPS', 'Write latency, 99th percentile: 320 \u00b5s',
-                         'New York, download', 'Speed: 940 Mbit/s', '/#/methodology', '/#/unsubscribe/', 'not published'):
+                         'New York, download', 'Speed: 940 Mbit/s', '/#/methodology', '/#/unsubscribe/', 'not published',
+                         'Provider (as entered): ExampleHost', 'Region (as entered): eu-1'):
             self.assertIn(expected, body)
-        for banned in ('cpu_', 'bytes_per_second', 'evil', 'ExampleHost', 'Xeon', 'SECRET', 'iperf.internal'):
+        for banned in ('cpu_', 'bytes_per_second', 'evil', 'Xeon', 'SECRET', 'iperf.internal', 'Network (IP lookup)'):
             self.assertNotIn(banned, body)
         self.assertEqual(mail.amount('bytes_per_second', 8750001544.28), '8,750 MB/s')
+
+    def test_submitted_names_in_mail_cannot_become_links(self):
+        data = result(provider='visit evil.example.com')
+        data['system'].update(network_asn=14618, network_name='Amazon.com, Inc.')
+        with mock.patch.dict(os.environ, ENV):
+            body = mail.report_message(data, None, 'hash')[1]
+        self.assertIn('Provider (as entered): visit evil example com', body)
+        self.assertIn('Network (IP lookup): Amazon com, Inc. (AS14618)', body)
 
     def test_no_markup_injection_or_inline_style(self):
         for banned in ('innerHTML', 'insertAdjacentHTML', "setAttribute('style'", 'style:'):

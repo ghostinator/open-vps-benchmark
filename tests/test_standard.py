@@ -95,6 +95,27 @@ class Parsers(unittest.TestCase):
             self.assertRaises(SystemExit, benchmark.main, ['--accept-impact', '--public-network'])
         run.assert_not_called()
 
+    def test_network_lookup_keeps_operator_not_address(self):
+        replies = {'whats-my-ip': {'ip': '203.0.113.9'}, 'prefix-overview': {'asns': [{'asn': 14061, 'holder': 'DIGITALOCEAN-ASN - DigitalOcean, LLC'}]}}
+        with mock.patch.object(standard, 'ripestat', side_effect=lambda call, query='': replies[call]):
+            found = standard.network_operator()
+        self.assertEqual(found, {'network_asn': 14061, 'network_name': 'DigitalOcean, LLC'})
+        data = __import__('tests.sample', fromlist=['result']).result()
+        data['system'].update(found)
+        self.assertEqual(public_view(Result.model_validate(data))['system']['network_name'], 'DigitalOcean, LLC')
+        replies['prefix-overview']['asns'][0]['holder'] = 'X - <b>http://evil</b>'
+        with mock.patch.object(standard, 'ripestat', side_effect=lambda call, query='': replies[call]):
+            self.assertEqual(standard.network_operator(), {'network_asn': 14061})
+        with mock.patch.object(standard, 'ripestat', side_effect=OSError('offline')):
+            self.assertIsNone(standard.network_operator())
+
+    def test_network_lookup_only_with_flag(self):
+        import benchmark
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(standard, 'ripestat') as call, \
+                mock.patch.object(benchmark, 'collect', return_value={}), contextlib.redirect_stdout(io.StringIO()):
+            benchmark.main(['--accept-impact', '--output', str(pathlib.Path(d) / 'r.json')])
+        call.assert_not_called()
+
     @LINUX
     def test_every_parser_key_is_registered(self):
         for name in standard.FIO_TESTS:

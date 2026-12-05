@@ -73,6 +73,8 @@ Replacing a server changes its operator tag in the method version, so old and ne
 ## Known limitations
 
 * Provider, region, hardware and every number are claims. Nothing detects fabricated or repeated submissions.
+* The optional network lookup (`--detect-network`) runs on the submitter's machine, so it can be forged too. It names
+  who announces the IP address, which need not be the company you buy the server from; a VPN or proxy changes it.
 * Ranking does not separate tool builds: OpenSSL releases, CPU features and zlib vs zlib-ng change results.
   The tool version is published next to each result.
 * fio files are small and queue depth is 1; hypervisor or controller caches can dominate. Not a durability or

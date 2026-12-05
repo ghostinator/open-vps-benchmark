@@ -90,7 +90,9 @@ const metricSelect = (metrics, value) => h('select', { name: 'metric' }, CATEGOR
 const who = r => [r.provider || 'Unnamed provider', r.region].filter(Boolean).join(', ');
 const specs = r => [r.system.cpu_model || r.system.architecture,
   r.system.vcpu_count != null && `${r.system.vcpu_count} vCPU`, r.system.ram_gib != null && `${r.system.ram_gib} GiB RAM`].filter(Boolean).join(', ');
-const server = (r, href) => h('div', {}, h('span', { class: 'who' }, href ? h('a', { href }, who(r)) : who(r)), h('span', { class: 'spec' }, specs(r)));
+// Shown beside the claimed provider, never instead of it: many hosts rent space on another company's network.
+const network = r => r.system.network_asn && `Network (IP lookup): ${[r.system.network_name, `AS${r.system.network_asn}`].filter(Boolean).join(', ')}`;
+const server = (r, href) => h('div', {}, h('span', { class: 'who' }, href ? h('a', { href }, who(r)) : who(r)), h('span', { class: 'spec' }, specs(r)), network(r) && h('span', { class: 'spec' }, network(r)));
 const SERVER_HEAD = 'Server (provider and region as claimed)';
 
 function shape(tag, attrs, ...children) {
@@ -168,9 +170,11 @@ python3 client/benchmark.py --accept-impact --output result.json`;
           h('li', {}, h('h3', {}, 'Publish, if you want to'), h('p', {}, 'Publishing adds an anonymised summary to the rankings. An e-mailed report is a separate choice. You can unpublish or delete at any time.')))),
         h('section', {}, h('h2', {}, 'What gets measured'), h('dl', { class: 'measures' }, CATEGORIES.map(([, label, metric, text]) =>
           h('div', {}, h('dt', {}, h('a', { href: `#/leaderboard?metric=${metric}` }, label)), h('dd', {}, text)))),
-          h('details', {}, h('summary', {}, 'Commands for disk and network tests'),
+          h('details', {}, h('summary', {}, 'More options: disk, network and your provider'),
             h('p', {}, 'Disk tests write to the directory you name, which needs at least 1 GiB free. Public network tests can transfer several gigabytes, and those servers see your IP address. Avoid busy production machines.'),
-            commands(`python3 client/benchmark.py --accept-impact --profile standard \\\n  --disk-dir /path/to/scratch --output result.json\n\npython3 client/benchmark.py --accept-impact \\\n  --public-network --accept-data-use --output result.json`))),
+            commands(`python3 client/benchmark.py --accept-impact --profile standard \\\n  --disk-dir /path/to/scratch --output result.json\n\npython3 client/benchmark.py --accept-impact \\\n  --public-network --accept-data-use --output result.json`),
+            h('p', {}, 'To say who hosts the server, add --provider and --region. --detect-network also looks up which network its public IP belongs to: RIPE NCC (stat.ripe.net) sees the address, and only the network number and operator name are saved.'),
+            commands(`python3 client/benchmark.py --accept-impact \\\n  --provider "Your provider" --region "Your region" --detect-network \\\n  --output result.json`))),
         h('section', {}, h('h2', {}, 'Latest published results'),
           latest === null ? h('p', { class: 'error' }, 'The latest results could not be loaded. Reload to try again.')
             : latest.length ? recentTable(latest)
@@ -213,7 +217,7 @@ python3 client/benchmark.py --accept-impact --output result.json`;
         h('ul', { class: 'values' }, Object.entries(m.values).map(([key, v]) => h('li', {}, h('span', {}, valueName(key)), h('strong', {}, format(key, v))))),
         m.coefficient_of_variation != null ? `${(m.coefficient_of_variation * 100).toFixed(1)} %` : '—']);
     }
-    return [h('h1', {}, who(r)), h('p', {}, specs(r)), h('p', { class: 'muted' }, `Published result, ${r.profile} profile. Self-reported and unverified.`),
+    return [h('h1', {}, who(r)), h('p', {}, specs(r)), network(r) && h('p', {}, network(r)), h('p', { class: 'muted' }, `Published result, ${r.profile} profile. Self-reported and unverified.`),
       ...Object.entries(groups).map(([label, rows]) => h('section', {}, h('h2', {}, label), table(['Test, method and tool', 'Median', 'Variation'], rows, { class: 'detail' }))),
       h('p', {}, h('a', { href: `/api/v1/public/${encodeURIComponent(id)}` }, 'This result as JSON'))];
   },
@@ -262,17 +266,25 @@ python3 client/benchmark.py --accept-impact --output result.json`;
   submit() {
     const file = h('input', { type: 'file', accept: '.json,application/json' });
     const consent = h('input', { type: 'checkbox' });
+    const claim = name => input(name, '', { maxlength: 40, pattern: '[A-Za-z0-9 ._\\(\\)+&\\-]*' });
+    const provider = claim('provider');
+    const region = claim('region');
     const out = h('div', {});
     // Generated once per page view, so retrying after a lost response is idempotent.
     const token = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     return [h('h1', {}, 'Upload a result privately'),
       h('p', {}, 'Run the client on your server, then choose the JSON file it wrote. Uploading does not publish anything or send e-mail. ', h('a', { href: '#/' }, 'How to run the client'), '.'),
-      h('form', {}, field('Result file', file), h('label', { class: 'check' }, consent, 'I consent to storing this complete result privately on this server.')),
+      h('form', { onsubmit: e => e.preventDefault() }, field('Result file', file), field('Provider (optional)', provider), field('Region (optional)', region), h('label', { class: 'check' }, consent, 'I consent to storing this complete result privately on this server.')),
       action('Upload', async () => {
         if (!consent.checked) throw new Error('Consent is required.');
         if (!file.files[0]) throw new Error('Choose a file.');
         if (file.files[0].size > 256 * 1024) throw new Error('File is larger than 256 KiB.');
-        const reply = await api('/api/v1/submissions', { method: 'POST', body: { result: JSON.parse(await file.files[0].text()), upload_consent: true, policy_version: 'v1', management_token: token } });
+        const result = JSON.parse(await file.files[0].text());
+        for (const box of [provider, region]) {
+          if (!box.validity.valid) throw new Error('Provider and region may use letters, digits, spaces and . _ ( ) + & - only.');
+          if (box.value.trim()) result[box.name] = box.value.trim();  // otherwise keep what the file says
+        }
+        const reply = await api('/api/v1/submissions', { method: 'POST', body: { result, upload_consent: true, policy_version: 'v1', management_token: token } });
         const link = `${location.origin}/#/manage/${reply.id}/${token}`;
         out.replaceChildren(h('p', {}, h('strong', {}, 'Save this private link now. It cannot be recovered, and anyone holding it controls this result.')),
           h('p', { class: 'secret' }, h('a', { href: link }, link)));
@@ -289,7 +301,7 @@ python3 client/benchmark.py --accept-impact --output result.json`;
     return [h('h1', {}, 'Manage your result'), h('p', {}, `Visibility: ${status.visibility}. Uploaded ${day(status.created_at)}. Keep this page's address private.`),
       status.public_id ? h('p', {}, h('a', { href: `#/r/${status.public_id}` }, 'View the public page')) : null,
       h('section', { class: 'panel' }, h('h2', {}, 'Publication'),
-        h('label', { class: 'check' }, publishOk, 'I consent to publishing an anonymised summary (measurements, CPU model, vCPU, rounded RAM, claimed provider and region).'),
+        h('label', { class: 'check' }, publishOk, 'I consent to publishing an anonymised summary (measurements, CPU model, vCPU, rounded RAM, claimed provider and region, and the network operator if the client looked it up).'),
         action('Publish', async () => {
           if (!publishOk.checked) throw new Error('Consent is required.');
           await api(`${base}/publish`, { method: 'POST', token, body: { publish_consent: true, policy_version: 'v1' } });

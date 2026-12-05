@@ -16,6 +16,9 @@ python3 client/benchmark.py --accept-impact --public-network --accept-data-use -
 python3 client/manage.py compare result.json disk.json
 ```
 
+`--detect-network` (opt-in) asks RIPE NCC's RIPEstat which network the machine's public IP belongs to and saves the
+AS number and operator name, not the address.
+
 Disk tests need an explicitly chosen scratch directory with at least 1 GiB free. `--network-host` needs an endpoint
 you are authorized to use. `--public-network` tests fixed third-party servers (New York, Los Angeles, Amsterdam,
 Singapore), which see your IP address; it can transfer many gigabytes and its results are ranked per location. Add `--provider` and `--region` to label a result. The benchmark never uploads or

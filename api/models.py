@@ -89,6 +89,9 @@ class System(Strict):
     vcpu_count: Annotated[int, Field(ge=1, le=4096)] | None = None
     ram_bytes: Annotated[int, Field(ge=0, le=2**50)] | None = None
     virtualization: PublicName | None = None
+    # From the client's opt-in IP lookup. Self-reported like everything else.
+    network_asn: Annotated[int, Field(ge=1, le=4294967295)] | None = None
+    network_name: Text(80, r'^[A-Za-z0-9 ._,()+&-]*$') | None = None
 
 
 class Load(Strict):
@@ -176,6 +179,7 @@ def public_view(result: Result) -> dict:
         'system': {'architecture': s.architecture, 'os': s.os, 'cpu_model': cpu_model, 'vcpu_count': s.vcpu_count,
                    # Rounded so exact memory size is not a machine fingerprint.
                    'ram_gib': round(s.ram_bytes / 2**30) if s.ram_bytes else None,
-                   'virtualization': s.virtualization},
+                   'virtualization': s.virtualization,
+                   'network_asn': s.network_asn, 'network_name': s.network_name if s.network_asn else None},
         'metrics': metrics,
     }

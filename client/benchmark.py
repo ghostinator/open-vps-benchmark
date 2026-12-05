@@ -162,6 +162,9 @@ def parser():
     p.add_argument('--output', default='benchmark-result.json')
     p.add_argument('--provider', help='Self-reported provider name')
     p.add_argument('--region', help='Self-reported region')
+    p.add_argument('--detect-network', action='store_true',
+                   help="Explicit opt-in: ask RIPEstat (stat.ripe.net) which network this machine's public IP belongs to. "
+                        'RIPE NCC sees the address; only the AS number and operator name are saved')
     p.add_argument('--disk-dir', help='Explicit opt-in to bounded-size fio writes in this directory')
     p.add_argument('--network-host', help='Explicit opt-in to iperf3 traffic to this server (you must be authorized)')
     p.add_argument('--network-port', type=int, default=5201)
@@ -201,6 +204,11 @@ def main(argv=None):
     print('Running locally. No data will be uploaded or emailed.', flush=True)
     if a.public_network:
         print(DATA_WARNING, flush=True)
+    network = None
+    if a.detect_network:
+        network = standard.network_operator()
+        print(f"Network lookup: AS{network['network_asn']} {network.get('network_name', '')}" if network
+              else 'Network lookup failed; continuing without it.', flush=True)
     with tempfile.TemporaryDirectory(prefix='ovb-yabs-') as td:
         # Verify YABS first so a bad checksum fails before minutes of load.
         yabs_record = yabs(a.yabs_script, a.yabs_sha256, td, cfg['seconds'])
@@ -223,6 +231,8 @@ def main(argv=None):
               'tools': tools, 'metrics': metrics,
               'consent': {'resource_impact_approved': True, 'upload_approved': False, 'publication_approved': False, 'email_approved': False},
               'limitations': LIMITATIONS}
+    if network:
+        result['system'].update(network)
     if a.provider:
         result['provider'] = a.provider
     if a.region:

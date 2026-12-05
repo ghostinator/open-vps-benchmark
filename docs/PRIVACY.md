@@ -15,7 +15,7 @@ view requires both public visibility and a current publication consent.
 |---|---|---|---|
 | Complete result (system info, commands, failure reasons, which may name your iperf host; optional YABS system info, which may include network details) | `benchmark_runs` | token holder, database operator | on delete |
 | SHA-256 of the management token | `submissions` | operator | on delete |
-| Published summary: profile, claimed provider/region, architecture, OS family, CPU model, vCPU, RAM rounded to GiB, virtualization, measurements, tool versions | `publications` | everyone | erased on unpublish or delete |
+| Published summary: profile, claimed provider/region, network number and operator if looked up, architecture, OS family, CPU model, vCPU, RAM rounded to GiB, virtualization, measurements, tool versions | `publications` | everyone | erased on unpublish or delete |
 | Recipient address, AES-256-GCM encrypted | `email_deliveries` | API and worker holding the key | wiped once the send attempt ends, on withdrawal or unsubscribe, 24 h if unconfirmed (by purge) |
 | Recipient HMAC | `email_deliveries`, `email_rate_events` (48 h), `email_suppressions` (permanent) | operator | see left |
 | Delivery rows without addresses | `email_deliveries` | operator | 90 days |
@@ -23,6 +23,13 @@ view requires both public visibility and a current publication consent.
 | Client IP addresses | proxy and server access logs only | operator | per host log rotation (configure) |
 
 Purge runs hourly while the e-mail worker runs; otherwise schedule `scripts/purge.sh` daily.
+
+## Network lookup (opt-in)
+
+`--detect-network` sends two requests from the benchmarked machine to RIPE NCC's RIPEstat API, which therefore sees
+its public IP address. The result stores only the network (AS) number and operator name, never the address. Both are
+published if you publish, and appear in your e-mailed report. For a hosting company or home ISP this names that
+company; if your organisation runs its own network, it names your organisation.
 
 ## Deletion and backups
 

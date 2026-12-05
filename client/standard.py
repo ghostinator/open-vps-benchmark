@@ -4,7 +4,8 @@ Every module returns one metric record: status, method version, median values, r
 value, coefficient of variation, tool version and the exact command (private paths and hosts redacted).
 Changing a command or a parser requires a new method version.
 """
-import json, pathlib, random, re, shutil, socket, ssl, statistics, subprocess, sys, tempfile, time, zlib
+import http.client, ipaddress, json, pathlib, random, re, shutil, socket, ssl, statistics, subprocess, sys, tempfile, time
+import urllib.request, zlib
 
 # name -> (fio --rw, --bs)
 FIO_TESTS = {'disk_randread_4k': ('randread', '4k'), 'disk_randwrite_4k': ('randwrite', '4k'),
@@ -367,3 +368,28 @@ def tls_handshake(host, port, repeats):
     if 'reason' in record:
         record['reason'] = record['reason'].replace(host, '<target>')
     return record
+
+
+# Opt-in network lookup. Two requests to RIPE NCC's free RIPEstat API; the IP address is not kept.
+RIPESTAT = 'https://stat.ripe.net/data/'
+NETWORK_NAME = r'[A-Za-z0-9 ._,()+&-]{1,80}'  # mirrors the server's schema
+
+
+def ripestat(call, query=''):
+    request = urllib.request.Request(f'{RIPESTAT}{call}/data.json{query}', headers={'User-Agent': 'open-vps-benchmark/0.4'})
+    with urllib.request.urlopen(request, timeout=10) as response:
+        return json.loads(response.read(1 << 20))['data']
+
+
+def network_operator():
+    """AS number and operator name for this machine's public address, or None if the lookup fails."""
+    try:
+        address = ipaddress.ip_address(ripestat('whats-my-ip')['ip'])
+        entry = ripestat('prefix-overview', f'?resource={address.compressed}')['asns'][0]
+        found = {'network_asn': int(entry['asn'])}
+        name = str(entry.get('holder', '')).split(' - ', 1)[-1].strip()  # "SHORT-NAME - Company, Inc."
+    except (*FAILURES, http.client.HTTPException):
+        return None
+    if re.fullmatch(NETWORK_NAME, name):
+        found['network_name'] = name
+    return found
