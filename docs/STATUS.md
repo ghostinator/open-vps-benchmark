@@ -19,7 +19,7 @@ Debian container (real tools). One instance was deployed on 2026-12-05 (Debian 1
 | TLS timing | Untested | needs a host with a trusted certificate |
 | YABS adapter | Untested with real YABS | only checksum refusal is tested; system information only |
 | E-mail queue, double opt-in, limits, suppression, purge | Working with a fake sender | integration tests |
-| Postal send API | Working | 2026-12-05: confirmation message sent from the hosted instance and delivered. Cloudflare in front of Postal rejects Python's default User-Agent (error 1010), so the adapter sends its own. Confirm-then-report not yet exercised live |
+| Postal send API | Working | 2026-12-05: confirmation message sent from the hosted instance and delivered. Cloudflare in front of Postal rejects Python's default User-Agent (error 1010), so the adapter sends its own. Confirm-then-report delivered the report the same day; the messages reached the recipient but were filtered as spam, sent from the Postal domain at the time |
 | Postal webhooks | Working for delivery | 2026-12-05 on the hosted instance: signed Postal callbacks returned 200 and moved a confirmation message to `delivered`. Bounce and failure events never seen |
 | Compose stack, proxy limits, backup/restore | Working locally | `scripts/smoke.sh` |
 | Cloudflare Tunnel profile | Working on the hosted instance | Compose smoke test on the host; public readiness, HTTPS redirect, visitor addresses, CLI upload and delete, unsigned webhook rejected, recovery after reboot. Cloudflare injects its own scripts unless disabled; the CSP blocks them |

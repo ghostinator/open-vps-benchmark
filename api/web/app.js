@@ -3,7 +3,7 @@
 const view = document.getElementById('view');
 const SVG = 'http://www.w3.org/2000/svg';
 const REPO = 'https://github.com/ghostinator/open-vps-benchmark';
-const BRANCH = 'build/secure-platform';
+const BRANCH = 'main';
 const DOCS = `${REPO}/blob/${BRANCH}/docs`;
 let generation = 0;
 
@@ -170,7 +170,7 @@ const pages = {
     const origin = location.origin;
     let latest = null;
     try { latest = await api('/api/v1/public?limit=5'); } catch { /* The instructions still work; say so below. */ }
-    const run = `git clone --branch ${BRANCH} ${REPO}.git
+    const run = `git clone ${REPO}.git
 cd open-vps-benchmark
 python3 client/benchmark.py --accept-impact --output result.json`;
     return [
