@@ -22,7 +22,7 @@ Debian container (real tools). Nothing has been deployed. One approved test e-ma
 | Postal send API | Accepting | 2026-12-05: one confirmation message accepted from a local instance. Cloudflare in front of Postal rejects Python's default User-Agent (error 1010), so the adapter sends its own |
 | Postal webhooks | **Untested against Postal** | signature tested with a locally generated key; needs a publicly reachable site |
 | Compose stack, proxy limits, backup/restore | Working locally | `scripts/smoke.sh` |
-| CI workflow | Untested | never run on GitHub (nothing pushed). All local runs were arm64; amd64 package and image pins were checked against registry metadata only. Debian package pins will break at a point release and need updating |
+| CI workflow | Passing | first GitHub run 2026-12-05 on x86-64: tests, real-tool check and Compose smoke test (run 47540363738). Debian package pins will break at a point release and need updating |
 | TLS, monitoring, load test, off-host backups, privacy notice | Not done | Gate 5 |
 | STREAM, Geekbench, YABS benchmarks | Not implemented | |
 | Temperature readings | Parser tested with fake sysfs files | never read from a real sensor |
