@@ -1,0 +1,11 @@
+# Security and privacy gates
+- Current API uses high-entropy bearer management tokens; TLS and strict log redaction are required. Tokens are shown only once.
+- PostgreSQL application role currently owns schema and lacks least-privilege role separation. This must be fixed before public deployment.
+- API has no edge rate limits or request body size middleware. Add before exposing.
+- Public sanitizer is intentionally conservative and excludes most measurements. Implement typed metric allowlists, not arbitrary nested JSON.
+- Email endpoint intentionally returns 501 until verified recipient, encryption at rest, consent, rate limits, durable queue, worker and delivery reconciliation exist.
+- Deletion endpoint removes submission but leaves run; implement full privacy deletion cascade/retention policies before public release.
+- The SQL migration has not been validated against live PostgreSQL in this environment.
+- Do not run YABS from untrusted scripts on production hosts, even with a checksum; checksum only verifies bytes against a known expected digest.
+- Current client CPU and memory tests are exploratory, not cross-provider standardized metrics. fio/iperf need controlled reference methodology and test fixtures.
+- No actual Postal API call has been made. Configure Postal server key only on backend worker after approval.
