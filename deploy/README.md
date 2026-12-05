@@ -47,15 +47,39 @@ real_ip_header X-Forwarded-For;
 
 ## E-mail (after approval)
 
-1. Set `EMAIL_ENABLED=1`, two different keys (`openssl rand -base64 32`), `PUBLIC_BASE_URL=https://...`,
-   `POSTAL_FROM` (a domain authorised in Postal) and a Postal **server** API key in the private `.env` or a secret manager.
-2. Webhooks: on the Postal server, export its signing public key
-   (`openssl rsa -in signing.key -pubout -outform DER | base64 | tr -d '\n'`) into `POSTAL_WEBHOOK_PUBLIC_KEY`,
-   and point a webhook for MessageSent, MessageDeliveryFailed and MessageBounced at
+1. Generate this application's two keys. They are **not** from Postal. The first encrypts stored recipient
+   addresses; the second fingerprints addresses for rate limits and suppression and signs e-mail links.
+   This fills only lines that are still empty and prints nothing:
+
+   ```bash
+   for name in EMAIL_ENCRYPTION_KEY EMAIL_INDEX_KEY; do
+     sed -i.bak "s|^$name=$|$name=$(openssl rand -base64 32)|" .env
+   done; rm .env.bak
+   ```
+
+   Back both up securely. Changing them strands queued mail and breaks unsubscribe links and suppressions.
+   Then set `EMAIL_ENABLED=1`, `PUBLIC_BASE_URL` (the https address of this site), `POSTAL_API_KEY` (an API
+   credential created on your mail server in the Postal web interface) and `POSTAL_FROM` (an address on a domain
+   verified for that mail server).
+2. Webhooks. On the **Postal** host, print the public half of Postal's signing key. In a standard Docker install
+   the file is `/opt/postal/config/signing.key` on the host (mounted into the containers as `/config`), and the
+   command works from any directory:
+
+   ```bash
+   openssl rsa -in /opt/postal/config/signing.key -pubout -outform DER | base64 | tr -d '\n'; echo
+   ```
+
+   If the file is elsewhere, read it through any running Postal container
+   (`docker ps --format '{{.Names}}' | grep -i postal`):
+
+   ```bash
+   docker exec CONTAINER_NAME cat /config/signing.key | openssl rsa -pubout -outform DER | base64 | tr -d '\n'; echo
+   ```
+
+   Put the one-line output in `POSTAL_WEBHOOK_PUBLIC_KEY` here. It is a public key; never copy `signing.key`
+   itself. In Postal, add a webhook for MessageSent, MessageDeliveryFailed and MessageBounced pointing at
    `https://YOUR_HOST/api/v1/webhooks/postal`, with signing enabled.
 3. `docker compose --profile email up -d`. Send one report to an address you own and check the states.
-
-Losing `EMAIL_INDEX_KEY` invalidates suppressions and unsubscribe links: back both keys up securely.
 
 Deliveries in state `unknown` may or may not have been sent. Look them up in Postal by tag (= delivery id).
 Never reset them to `queued` unless Postal has no such message **and** the address is still stored (it is wiped,
