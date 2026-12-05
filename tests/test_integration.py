@@ -202,6 +202,10 @@ class Integration(unittest.TestCase):
         self.assertEqual(len(self.client.get(f'/api/v1/compare?id={ids[0]}&id={ids[2]}').json()), 2)
         self.assertEqual(self.client.get(f'/api/v1/compare?id={ids[0]}&id={uuid.uuid4()}').status_code, 404)
         self.assertIn(",'+Beta,", self.client.get('/api/v1/export.csv').text)
+        named = result(100, 'quick', 'Gamma')
+        named['system'].update(network_asn=64500, network_name='+Net')
+        self.publish(*self.upload(named))
+        self.assertIn(",64500,'+Net,", self.client.get('/api/v1/export.csv').text)
         for bad in ('metric=cpu_python_sha256.iterations_per_second&profile=quick', 'metric=nope&profile=quick',
                     'metric=network_tcp_upload_ipv4.bits_per_second&profile=quick',
                     "metric=cpu_zlib.bytes_per_second'--&profile=quick", 'metric=cpu_zlib.bytes_per_second', 'limit=1000'):

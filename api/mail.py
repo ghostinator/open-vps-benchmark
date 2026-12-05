@@ -146,7 +146,7 @@ def report_message(result, public_id, rhash):
     if system.get('network_asn'):
         network = f"AS{int(system['network_asn'])}"
         name = unlinkable(system.get('network_name'))
-        lines.append(f'Network (IP lookup): {name} ({network})' if name else f'Network (IP lookup): {network}')
+        lines.append(f'Network (from RIPE NCC RIPEstat): {name} ({network})' if name else f'Network (from RIPE NCC RIPEstat): {network}')
     if size:
         lines.append(f"Server: {', '.join(size)}")
     measured = sorted((name, m['values']) for name, m in (result.get('metrics') or {}).items()

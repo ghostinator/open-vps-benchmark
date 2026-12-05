@@ -387,6 +387,8 @@ def network_operator():
         address = ipaddress.ip_address(ripestat('whats-my-ip')['ip'])
         entry = ripestat('prefix-overview', f'?resource={address.compressed}')['asns'][0]
         found = {'network_asn': int(entry['asn'])}
+        if not 1 <= found['network_asn'] <= 4294967295:  # the server would reject the whole upload
+            return None
         name = str(entry.get('holder', '')).split(' - ', 1)[-1].strip()  # "SHORT-NAME - Company, Inc."
     except (*FAILURES, http.client.HTTPException):
         return None

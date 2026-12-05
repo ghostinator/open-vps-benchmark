@@ -106,6 +106,9 @@ class Parsers(unittest.TestCase):
         replies['prefix-overview']['asns'][0]['holder'] = 'X - <b>http://evil</b>'
         with mock.patch.object(standard, 'ripestat', side_effect=lambda call, query='': replies[call]):
             self.assertEqual(standard.network_operator(), {'network_asn': 14061})
+        replies['prefix-overview']['asns'][0]['asn'] = 0
+        with mock.patch.object(standard, 'ripestat', side_effect=lambda call, query='': replies[call]):
+            self.assertIsNone(standard.network_operator())
         with mock.patch.object(standard, 'ripestat', side_effect=OSError('offline')):
             self.assertIsNone(standard.network_operator())
 

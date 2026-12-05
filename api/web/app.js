@@ -91,7 +91,7 @@ const who = r => [r.provider || 'Unnamed provider', r.region].filter(Boolean).jo
 const specs = r => [r.system.cpu_model || r.system.architecture,
   r.system.vcpu_count != null && `${r.system.vcpu_count} vCPU`, r.system.ram_gib != null && `${r.system.ram_gib} GiB RAM`].filter(Boolean).join(', ');
 // Shown beside the claimed provider, never instead of it: many hosts rent space on another company's network.
-const network = r => r.system.network_asn && `Network (IP lookup): ${[r.system.network_name, `AS${r.system.network_asn}`].filter(Boolean).join(', ')}`;
+const network = r => r.system.network_asn && `Network (from RIPE NCC RIPEstat): ${[r.system.network_name, `AS${r.system.network_asn}`].filter(Boolean).join(', ')}`;
 const server = (r, href) => h('div', {}, h('span', { class: 'who' }, href ? h('a', { href }, who(r)) : who(r)), h('span', { class: 'spec' }, specs(r)), network(r) && h('span', { class: 'spec' }, network(r)));
 const SERVER_HEAD = 'Server (provider and region as claimed)';
 
