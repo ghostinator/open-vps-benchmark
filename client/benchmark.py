@@ -1,102 +1,208 @@
 #!/usr/bin/env python3
-"""Local-first VPS benchmark. Standard library only; optional fio and iperf3."""
-import argparse, datetime, hashlib, json, os, pathlib, platform, shutil, socket, statistics, subprocess, tempfile, time, uuid
+"""Local-first VPS benchmark. Standard library only; optional openssl, sysbench, fio and iperf3."""
+import argparse, datetime, hashlib, json, os, pathlib, platform, re, shutil, subprocess, sys, tempfile, time, uuid, zlib
 
-PROFILES={'quick':{'seconds':2,'disk_mib':64,'memory_mib':32},'standard':{'seconds':5,'disk_mib':128,'memory_mib':64},'extended':{'seconds':15,'disk_mib':256,'memory_mib':128}}
-def run(cmd, timeout=60):
-    p=subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
-    if p.returncode: raise RuntimeError(f'{cmd[0]} exited {p.returncode}: {p.stderr[:250]}')
-    return p.stdout
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import standard
 
-def cpu(cfg):
-    payload=b'open-vps-benchmark'*4096; values=[]
-    for _ in range(3):
-        start=time.monotonic(); n=0
-        while time.monotonic()-start<cfg['seconds']:
-            hashlib.sha256(payload).digest(); n+=1
-        values.append(n/(time.monotonic()-start))
-    return {'status':'ok','method':'python-sha256-loop-v1','iterations_per_second':values,'median_iterations_per_second':statistics.median(values),'coefficient_of_variation':statistics.pstdev(values)/statistics.mean(values)}
+DISK_QUICK = ('disk_randread_4k', 'disk_randwrite_4k', 'disk_randrw_4k')
+DISK_STANDARD = DISK_QUICK + ('disk_read_1m', 'disk_write_1m')
+PROFILES = {
+    'quick': {'seconds': 2, 'repeats': 3, 'disk_mib': 64, 'memory_mib': 32, 'disk': DISK_QUICK, 'udp': False},
+    'standard': {'seconds': 5, 'repeats': 3, 'disk_mib': 128, 'memory_mib': 64, 'disk': DISK_STANDARD, 'udp': True},
+    'extended': {'seconds': 15, 'repeats': 5, 'disk_mib': 256, 'memory_mib': 128, 'disk': DISK_STANDARD + ('disk_randread_64k',), 'udp': True},
+}
+LIMITATIONS = ['Results are self-reported and unverified',
+               'cpu_python_sha256 and memory_page_touch are exploratory and not comparable across systems',
+               'No memory latency measurement; sysbench memory throughput is not STREAM',
+               'Disk tests may affect production I/O and see provider caches',
+               'Network results depend on the chosen user-authorized endpoint and are not comparable across endpoints',
+               'YABS integration is restricted to system information']
 
-def memory(cfg):
-    size=cfg['memory_mib']*1048576
-    try: data=bytearray(size)
-    except MemoryError: return {'status':'skipped','reason':'insufficient_memory'}
-    t=time.monotonic()
-    for i in range(0,size,4096): data[i]=i%251
-    elapsed=time.monotonic()-t
-    return {'status':'ok','method':'python-page-touch-v1','bytes':size,'elapsed_seconds':elapsed,'pages_per_second':(size//4096)/elapsed,'warning':'Page-touch allocation metric, not memory bandwidth or latency'}
+
+def python_sha256(cfg):
+    payload = b'open-vps-benchmark' * 4096
+
+    def once():
+        start, n = time.monotonic(), 0
+        while time.monotonic() - start < cfg['seconds']:
+            hashlib.sha256(payload).digest()
+            n += 1
+        return {'iterations_per_second': n / (time.monotonic() - start)}
+
+    return standard.measure('python-sha256-loop-v1', 3, once, 'iterations_per_second')
+
+
+def page_touch(cfg):
+    method = 'python-page-touch-v1'
+    size = cfg['memory_mib'] * 1048576
+    try:
+        data = bytearray(size)
+    except MemoryError:
+        return standard.skipped(method, 'insufficient_memory')
+
+    def once():
+        start = time.monotonic()
+        for i in range(0, size, 4096):
+            data[i] = i % 251
+        return {'pages_per_second': (size // 4096) / (time.monotonic() - start)}
+
+    return standard.measure(method, cfg['repeats'], once, 'pages_per_second')
+
 
 def cpu_steal():
     try:
-        line=next(x for x in pathlib.Path('/proc/stat').read_text().splitlines() if x.startswith('cpu '))
-        a=list(map(int,line.split()[1:])); return (a[7],sum(a)) if len(a)>7 else None
-    except (OSError,ValueError,StopIteration): return None
+        line = next(x for x in pathlib.Path('/proc/stat').read_text().splitlines() if x.startswith('cpu '))
+        a = list(map(int, line.split()[1:]))
+        return (a[7], sum(a)) if len(a) > 7 else None
+    except (OSError, ValueError, StopIteration):
+        return None
 
-def disk(cfg, directory):
-    if not directory: return {'status':'skipped','reason':'disk_opt_in_required'}
-    root=pathlib.Path(directory).resolve(strict=True)
-    if not root.is_dir() or root.is_symlink(): raise ValueError('disk-dir must be a directory')
-    free=shutil.disk_usage(root).free
-    size=cfg['disk_mib']*1048576
-    if free < max(size*4,1073741824): return {'status':'skipped','reason':'insufficient_free_space'}
-    if not shutil.which('fio'): return {'status':'skipped','reason':'fio_not_installed'}
-    with tempfile.TemporaryDirectory(prefix='.ovb-',dir=root) as td:
-        file=str(pathlib.Path(td)/'fio.dat')
-        cmd=['fio','--name=ovb','--filename='+file,'--size='+str(size),'--rw=randrw','--rwmixread=70','--bs=4k','--ioengine=sync','--direct=1','--iodepth=1','--numjobs=1','--time_based=1','--runtime='+str(cfg['seconds']),'--group_reporting=1','--output-format=json','--eta=never','--unlink=1']
-        try:
-            obj=json.loads(run(cmd,timeout=cfg['seconds']+45)); job=obj['jobs'][0]
-            return {'status':'ok','method':'fio-randrw-4k-70read-q1-v1','fio_version':obj.get('fio version'),'read_iops':job['read']['iops'],'write_iops':job['write']['iops'],'read_bw_kib_s':job['read']['bw'],'write_bw_kib_s':job['write']['bw'],'raw':{'read':job['read'],'write':job['write']}}
-        except (RuntimeError,subprocess.TimeoutExpired,KeyError,ValueError) as exc: return {'status':'failed','reason':str(exc)[:300]}
 
-def network(target, seconds):
-    if not target: return {'status':'skipped','reason':'network_opt_in_required'}
-    if not shutil.which('iperf3'): return {'status':'skipped','reason':'iperf3_not_installed'}
-    host,port=target
+def yabs(script, sha256, work, seconds):
+    method = 'yabs-system-info-only-v1'
+    if not script:
+        return standard.skipped(method, 'verified_local_yabs_not_configured')
+    path = pathlib.Path(script).resolve(strict=True)
+    if not sha256 or not re.fullmatch(r'[0-9a-fA-F]{64}', sha256):
+        raise ValueError('valid --yabs-sha256 required')
+    content = path.read_bytes()
+    actual = hashlib.sha256(content).hexdigest()
+    if actual != sha256.lower():
+        raise ValueError('YABS checksum mismatch')
+    verified = pathlib.Path(work) / 'yabs.sh'
+    verified.write_bytes(content)  # execute exactly the bytes that were hashed
+    outfile = pathlib.Path(work) / 'yabs.json'
+    # -f -i -g disables fio, iperf and Geekbench; -n disables geolocation. External tests are not implicitly enabled.
     try:
-        obj=json.loads(run(['iperf3','-c',host,'-p',str(port),'-t',str(seconds),'-J'],timeout=seconds+25))
-        if 'error' in obj: raise RuntimeError(str(obj['error']))
-        return {'status':'ok','method':'iperf3-tcp-single-stream-v1','bits_per_second':obj['end']['sum_sent']['bits_per_second'],'target':host,'port':port}
-    except (RuntimeError,subprocess.TimeoutExpired,ValueError,KeyError) as exc: return {'status':'failed','reason':str(exc)[:300]}
+        standard.execute(['bash', str(verified), '-f', '-i', '-g', '-n', '-w', str(outfile)], max(90, seconds + 30))
+        data = json.loads(outfile.read_text())
+        if not isinstance(data, dict):
+            raise ValueError('YABS output is not an object')
+        return {'status': 'ok', 'method': method, 'script_sha256': actual, 'data': data}
+    except standard.FAILURES as exc:
+        return {'status': 'failed', 'method': method, 'reason': str(exc)[:300]}
 
-def yabs(script,sha256,work,seconds):
-    if not script: return {'status':'skipped','reason':'verified_local_yabs_not_configured'}
-    path=pathlib.Path(script).resolve(strict=True)
-    if not sha256 or len(sha256)!=64 or any(c not in '0123456789abcdef' for c in sha256.lower()): raise ValueError('valid --yabs-sha256 required')
-    actual=hashlib.sha256(path.read_bytes()).hexdigest()
-    if actual!=sha256.lower(): raise ValueError('YABS checksum mismatch')
-    outfile=pathlib.Path(work)/'yabs.json'
-    # -f -i -g disables fio, iperf, Geekbench. -n disables geolocation. External tests are not implicitly enabled.
+
+def system_info():
+    info = {'architecture': standard.clean(platform.machine(), 40), 'os': standard.clean(platform.system(), 40),
+            'os_release': standard.clean(platform.release(), 80), 'vcpu_count': os.cpu_count() or 1}
     try:
-        run(['bash',str(path),'-f','-i','-g','-n','-w',str(outfile)],timeout=max(90,seconds+30))
-        return {'status':'ok','method':'yabs-system-info-only-v1','script_sha256':actual,'data':json.loads(outfile.read_text())}
-    except (RuntimeError,subprocess.TimeoutExpired,ValueError,OSError) as exc: return {'status':'failed','reason':str(exc)[:300]}
+        info['ram_bytes'] = os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES')
+    except (ValueError, OSError, AttributeError):
+        pass
+    try:
+        model = re.search(r'^model name\s*:\s*(.+)$', pathlib.Path('/proc/cpuinfo').read_text(), re.M)[1]
+    except (OSError, TypeError):
+        model = platform.processor()
+    if model:
+        info['cpu_model'] = standard.clean(model, 80, extra='@/')
+    if shutil.which('systemd-detect-virt'):
+        p = subprocess.run(['systemd-detect-virt'], capture_output=True, text=True, timeout=10, check=False)
+        if p.stdout.strip():
+            info['virtualization'] = standard.clean(p.stdout, 40)
+    return info
+
+
+def collect(a, cfg):
+    s, n = cfg['seconds'], cfg['repeats']
+    metrics = {
+        'cpu_python_sha256': python_sha256(cfg),
+        'cpu_openssl_aes256gcm': standard.openssl_aes(s, n),
+        'cpu_zlib': standard.zlib_compress(s, n),
+        'cpu_sysbench_single': standard.sysbench_cpu(s, n, 1),
+        'cpu_sysbench_multi': standard.sysbench_cpu(s, n, os.cpu_count() or 1),
+        'memory_page_touch': page_touch(cfg),
+        'memory_sysbench_read': standard.sysbench_memory('read', s, n),
+        'memory_sysbench_write': standard.sysbench_memory('write', s, n),
+    }
+    for name in cfg['disk']:
+        metrics[name] = standard.fio(a.disk_dir, name, s, cfg['disk_mib'], n)
+    host, port = a.network_host, a.network_port
+    for family, ipv6 in (('ipv4', False), ('ipv6', True)):
+        if ipv6 and not a.network_ipv6:
+            continue
+        metrics[f'network_tcp_upload_{family}'] = standard.iperf_tcp(host, port, s, n, False, ipv6)
+        metrics[f'network_tcp_download_{family}'] = standard.iperf_tcp(host, port, s, n, True, ipv6)
+    if host:
+        if cfg['udp']:
+            metrics['network_udp_ipv4'] = standard.iperf_udp(host, port, s, n)
+        metrics['network_dns'] = standard.dns_lookup(host, n)
+    if a.tls_host:
+        metrics['network_tls'] = standard.tls_handshake(a.tls_host, a.tls_port, n)
+    return metrics
+
+
+def parser():
+    p = argparse.ArgumentParser(description='Local-only Open VPS Benchmark client; never uploads or emails')
+    p.add_argument('--profile', choices=PROFILES, default='quick')
+    p.add_argument('--output', default='benchmark-result.json')
+    p.add_argument('--provider', help='Self-reported provider name')
+    p.add_argument('--region', help='Self-reported region')
+    p.add_argument('--disk-dir', help='Explicit opt-in to bounded-size fio writes in this directory')
+    p.add_argument('--network-host', help='Explicit opt-in to iperf3 traffic to this server (you must be authorized)')
+    p.add_argument('--network-port', type=int, default=5201)
+    p.add_argument('--network-ipv6', action='store_true', help='Also run iperf3 over IPv6')
+    p.add_argument('--tls-host', help='Explicit opt-in to TLS handshake timing against this host')
+    p.add_argument('--tls-port', type=int, default=443)
+    p.add_argument('--yabs-script', help='Previously downloaded, reviewed local YABS script')
+    p.add_argument('--yabs-sha256', help='Expected SHA256 of local YABS script')
+    p.add_argument('--accept-impact', action='store_true', help='Acknowledge CPU/memory resource impact')
+    return p
+
 
 def main(argv=None):
-    p=argparse.ArgumentParser(description='Local-only Open VPS Benchmark client; never uploads or emails')
-    p.add_argument('--profile',choices=PROFILES,default='quick'); p.add_argument('--output',default='benchmark-result.json')
-    p.add_argument('--disk-dir',help='Explicit opt-in to bounded fio writes in this directory')
-    p.add_argument('--network-host',help='Explicit opt-in to iperf3 traffic to this server')
-    p.add_argument('--network-port',type=int,default=5201)
-    p.add_argument('--yabs-script',help='Previously downloaded, reviewed local YABS script')
-    p.add_argument('--yabs-sha256',help='Expected SHA256 of local YABS script')
-    p.add_argument('--accept-impact',action='store_true',help='Acknowledge CPU/memory resource impact')
-    a=p.parse_args(argv)
-    if not a.accept_impact: p.error('Resource impact approval required: --accept-impact')
-    if not 1<=a.network_port<=65535: p.error('Invalid network port')
-    if a.yabs_sha256 and not a.yabs_script: p.error('YABS checksum supplied without script')
-    output=pathlib.Path(a.output)
-    if output.exists(): p.error('Output exists; will not overwrite')
-    cfg=PROFILES[a.profile]
-    print('Running locally. No data will be uploaded or emailed.',flush=True)
-    start=cpu_steal(); before=time.monotonic()
-    metrics={'cpu':cpu(cfg),'memory':memory(cfg),'disk':disk(cfg,a.disk_dir),'network':network((a.network_host,a.network_port) if a.network_host else None,cfg['seconds'])}
-    end=cpu_steal(); duration=time.monotonic()-before
-    if start and end and end[1]>start[1]: metrics['cpu_steal']={'status':'ok','fraction':(end[0]-start[0])/(end[1]-start[1]),'method':'proc-stat-systemwide-v1'}
-    else: metrics['cpu_steal']={'status':'unavailable'}
-    with tempfile.TemporaryDirectory(prefix='ovb-yabs-') as td: metrics['yabs']=yabs(a.yabs_script,a.yabs_sha256,td,cfg['seconds'])
-    result={'schema_version':'0.2.0','run_id':str(uuid.uuid4()),'timestamp_utc':datetime.datetime.now(datetime.timezone.utc).isoformat(),'profile':a.profile,'duration_seconds':duration,'system':{'architecture':platform.machine(),'os':platform.system()},'metrics':metrics,'consent':{'resource_impact_approved':True,'upload_approved':False,'publication_approved':False,'email_approved':False},'limitations':['Native CPU and memory tests are exploratory, not standardized cross-provider scores','Disk tests may affect production I/O','Network tests use a user-approved endpoint only','YABS integration is restricted to system information until separately approved test execution is designed']}
-    fd=os.open(str(output),os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
-    with os.fdopen(fd,'w') as f: json.dump(result,f,indent=2); f.write('\n')
-    print('Saved:',output,'(local only)')
+    p = parser()
+    a = p.parse_args(argv)
+    if not a.accept_impact:
+        p.error('Resource impact approval required: --accept-impact')
+    if not (1 <= a.network_port <= 65535 and 1 <= a.tls_port <= 65535):
+        p.error('Invalid port')
+    for host in (a.network_host, a.tls_host):
+        if host and not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9._:-]{0,252}', host):
+            p.error('Invalid host name or address')
+    for value in (a.provider, a.region):
+        if value and not re.fullmatch(r'[A-Za-z0-9 ._()+&-]{1,40}', value):
+            p.error('--provider/--region: up to 40 letters, digits, spaces or ._()+&-')
+    if a.yabs_sha256 and not a.yabs_script:
+        p.error('YABS checksum supplied without script')
+    output = pathlib.Path(a.output)
+    if output.exists():
+        p.error('Output exists; will not overwrite')
+    cfg = PROFILES[a.profile]
+    print('Running locally. No data will be uploaded or emailed.', flush=True)
+    with tempfile.TemporaryDirectory(prefix='ovb-yabs-') as td:
+        # Verify YABS first so a bad checksum fails before minutes of load.
+        yabs_record = yabs(a.yabs_script, a.yabs_sha256, td, cfg['seconds'])
+    load = lambda: list(os.getloadavg()) if hasattr(os, 'getloadavg') else []
+    load_before, steal_before, began = load(), cpu_steal(), time.monotonic()
+    metrics = collect(a, cfg)
+    steal_after, duration = cpu_steal(), time.monotonic() - began
+    if steal_before and steal_after and steal_after[1] > steal_before[1]:
+        fraction = max(0, steal_after[0] - steal_before[0]) / (steal_after[1] - steal_before[1])
+        metrics['cpu_steal'] = {'status': 'ok', 'method': 'proc-stat-systemwide-v1', 'values': {'fraction': fraction}}
+    else:
+        metrics['cpu_steal'] = {'status': 'unavailable'}
+    metrics['yabs'] = yabs_record
+    tools = {'python': standard.clean(platform.python_version()), 'zlib': standard.clean(zlib.ZLIB_RUNTIME_VERSION)}
+    tools.update({t: v for t in ('openssl', 'sysbench', 'fio', 'iperf3') if (v := standard.tool_version(t))})
+    result = {'schema_version': '0.3.0', 'run_id': str(uuid.uuid4()),
+              'timestamp_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'profile': a.profile,
+              'duration_seconds': duration, 'system': system_info(), 'load': {'before': load_before, 'after': load()},
+              'tools': tools, 'metrics': metrics,
+              'consent': {'resource_impact_approved': True, 'upload_approved': False, 'publication_approved': False, 'email_approved': False},
+              'limitations': LIMITATIONS}
+    if a.provider:
+        result['provider'] = a.provider
+    if a.region:
+        result['region'] = a.region
+    fd = os.open(str(output), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        json.dump(result, f, indent=2, allow_nan=False)
+        f.write('\n')
+    print('Saved:', output, '(local only)')
     return 0
-if __name__=='__main__': raise SystemExit(main())
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
