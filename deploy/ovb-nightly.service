@@ -6,4 +6,7 @@ After=docker.service
 
 [Service]
 Type=oneshot
+# Optional off-machine backup: BACKUP_REMOTE and BACKUP_AGE_RECIPIENT (root-only file).
+EnvironmentFile=-/etc/open-vps-benchmark/backup.env
+Environment=RCLONE_CONFIG=/root/.config/rclone/rclone.conf
 ExecStart=/bin/sh /opt/open-vps-benchmark/scripts/nightly.sh

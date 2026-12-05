@@ -36,6 +36,12 @@ Sent e-mail also exists in Postal under Postal's own retention.
 Published results carry no account, address or hostname, but an unusual hardware combination, exact
 measurements and publication time can still be recognisable.
 
+## Backups
+
+The hosted instance keeps seven daily database dumps on the server. If off-machine backup is configured, encrypted
+copies are kept for 35 days; a storage provider's recycle bin or versioning may keep them longer. Deleting a
+submission removes it from the live database at once and from backups when they expire.
+
 ## Public network tests
 
 Off unless both `--public-network` and `--accept-data-use` are given. The operators of the listed servers see the

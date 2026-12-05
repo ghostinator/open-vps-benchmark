@@ -67,8 +67,22 @@ cp deploy/ovb-nightly.* /etc/systemd/system/ && systemctl daemon-reload && syste
 systemctl start ovb-nightly.service && ls -l /var/backups/open-vps-benchmark
 ```
 
-Keeps seven root-only dumps on the same machine. They do not survive losing it: copy them elsewhere, encrypted,
-and keep a copy of `.env` (without its keys, stored addresses in a restored database cannot be read).
+Keeps seven root-only dumps on the same machine.
+
+### Off-machine copies (optional)
+
+Each run can also encrypt the dump and `.env` with [age](https://age-encryption.org) and upload both with rclone,
+keeping 35 days. The server holds only the public key, so it cannot decrypt what it uploaded.
+
+1. On your own computer: `age-keygen -o backup.agekey` (use `-pq=false` if the server's age is older than 1.3).
+   Keep that file in a password manager; without it the copies are unreadable.
+2. On the server install `age` and `rclone`, and configure a remote in `/root/.config/rclone/rclone.conf`.
+   An account or token limited to the backup location is strongly preferable: this machine faces the internet.
+3. Create `/etc/open-vps-benchmark/backup.env` (mode 600) with `BACKUP_AGE_RECIPIENT=age1...` and
+   `BACKUP_REMOTE=remote:folder`, then `systemctl start ovb-nightly.service`.
+
+Restore: `age -d -i backup.agekey FILE.dump.age > backup.dump`, then follow the restore steps below.
+A failed upload leaves the unit failed (`systemctl --failed`).
 
 ## E-mail (after approval)
 
