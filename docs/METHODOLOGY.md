@@ -10,6 +10,8 @@ All results are **self-reported and unverified**. The client runs on a machine t
 | standard | 5 | 3 | 128 MiB | quick + read 1m, write 1m | yes |
 | extended | 15 | 5 | 256 MiB | standard + randread 64k | yes |
 
+Only `extended` also runs tinymembench (once, several minutes).
+
 `cpu_python_sha256` always takes 3 samples. Each record stores the median of every value, the samples of the
 primary value, their coefficient of variation (population standard deviation / mean), the tool version and the
 command (scratch path, target host and port replaced by placeholders). Load average and Linux CPU steal are
@@ -23,6 +25,7 @@ recorded across the whole run.
 | cpu_openssl_aes256gcm | openssl-aes256gcm-16k-v1 | `openssl speed -mr -elapsed -seconds S -bytes 16384 -evp aes-256-gcm` (single process) | bytes/s |
 | cpu_zlib | zlib-level6-v1 | Python `zlib.compress(level=6)` on a fixed pseudo-random word corpus (seed 1), one thread | input bytes/s |
 | memory_sysbench_read / write | sysbench-memory-seq-1m-v1 | `sysbench memory --threads=1 --time=S --memory-block-size=1M --memory-total-size=1024T --memory-oper=read\|write --memory-access-mode=seq run` | MiB/s |
+| memory_tinymembench (extended only) | tinymembench-v1 | `tinymembench` (no options; internal repetition) | `standard memcpy` and `standard memset` bytes/s; single and dual random-read time **added beyond L1** for a 64 MiB buffer, normal pages |
 | disk_* | fio-q1-direct-v1 | `fio --name=ovb --filename=<scratch>/fio.dat --size=N --rw=R --bs=B --ioengine=sync --direct=1 --iodepth=1 --numjobs=1 --time_based=1 --runtime=S --group_reporting=1 --output-format=json --eta=never` | IOPS, bandwidth, completion latency p50/p95/p99 |
 | disk_randrw_4k | fio-randrw-4k-70read-q1-v1 | as above with `--rw=randrw --rwmixread=70` | read_* and write_* |
 | network_tcp_{upload,download}_{ipv4,ipv6} | iperf3-tcp-single-stream-v1 | `iperf3 -c <target> -p <port> -t S -J -4\|-6 [-R]` | receiver bits/s; sender retransmits; mean RTT (Linux) |
@@ -51,6 +54,7 @@ Changing a command or parser requires a new method version in `client/standard.p
   The tool version is published next to each result.
 * fio files are small and queue depth is 1; hypervisor or controller caches can dominate. Not a durability or
   sustained-write test. Time-based writes add wear and can disturb production I/O.
-* sysbench memory throughput is not STREAM. **No memory latency measurement exists yet.**
+* Neither sysbench nor tinymembench is STREAM. Latency needs the `extended` profile; on CPUs whose last-level
+  cache approaches or exceeds 64 MiB it does not reflect DRAM latency.
 * iperf3 is single-stream; DNS/TLS timings include the path to an arbitrary host.
 * Geekbench and YABS disk/network tests are not integrated.

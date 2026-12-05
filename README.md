@@ -5,7 +5,8 @@ Local-first VPS benchmarking with consented private uploads, anonymous publicati
 
 ## Run a benchmark (local only)
 
-Python 3.9+ and no packages. `openssl`, `sysbench`, `fio` and `iperf3` are used if installed; nothing is installed for you.
+Python 3.9+ and no packages. `openssl`, `sysbench`, `fio`, `iperf3` and (extended profile, adds several minutes)
+`tinymembench` are used if installed; nothing is installed for you.
 
 ```bash
 python3 client/benchmark.py --accept-impact --output result.json

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local-first VPS benchmark. Standard library only; optional openssl, sysbench, fio and iperf3."""
+"""Local-first VPS benchmark. Standard library only; optional openssl, sysbench, tinymembench, fio and iperf3."""
 import argparse, datetime, hashlib, json, os, pathlib, platform, re, shutil, subprocess, sys, tempfile, time, uuid, zlib
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -8,13 +8,13 @@ import standard
 DISK_QUICK = ('disk_randread_4k', 'disk_randwrite_4k', 'disk_randrw_4k')
 DISK_STANDARD = DISK_QUICK + ('disk_read_1m', 'disk_write_1m')
 PROFILES = {
-    'quick': {'seconds': 2, 'repeats': 3, 'disk_mib': 64, 'memory_mib': 32, 'disk': DISK_QUICK, 'udp': False},
-    'standard': {'seconds': 5, 'repeats': 3, 'disk_mib': 128, 'memory_mib': 64, 'disk': DISK_STANDARD, 'udp': True},
-    'extended': {'seconds': 15, 'repeats': 5, 'disk_mib': 256, 'memory_mib': 128, 'disk': DISK_STANDARD + ('disk_randread_64k',), 'udp': True},
+    'quick': {'seconds': 2, 'repeats': 3, 'disk_mib': 64, 'memory_mib': 32, 'disk': DISK_QUICK, 'udp': False, 'tinymembench': False},
+    'standard': {'seconds': 5, 'repeats': 3, 'disk_mib': 128, 'memory_mib': 64, 'disk': DISK_STANDARD, 'udp': True, 'tinymembench': False},
+    'extended': {'seconds': 15, 'repeats': 5, 'disk_mib': 256, 'memory_mib': 128, 'disk': DISK_STANDARD + ('disk_randread_64k',), 'udp': True, 'tinymembench': True},
 }
 LIMITATIONS = ['Results are self-reported and unverified',
                'cpu_python_sha256 and memory_page_touch are exploratory and not comparable across systems',
-               'No memory latency measurement; sysbench memory throughput is not STREAM',
+               'Memory latency only in the extended profile with tinymembench; neither memory tool is STREAM',
                'Disk tests may affect production I/O and see provider caches',
                'Network results depend on the chosen user-authorized endpoint and are not comparable across endpoints',
                'YABS integration is restricted to system information']
@@ -116,6 +116,8 @@ def collect(a, cfg):
         'memory_sysbench_read': standard.sysbench_memory('read', s, n),
         'memory_sysbench_write': standard.sysbench_memory('write', s, n),
     }
+    if cfg['tinymembench']:
+        metrics['memory_tinymembench'] = standard.tinymembench()
     for name in cfg['disk']:
         metrics[name] = standard.fio(a.disk_dir, name, s, cfg['disk_mib'], n)
     host, port = a.network_host, a.network_port

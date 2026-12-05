@@ -13,7 +13,7 @@ Debian container (real tools). Nothing has been deployed; no e-mail has been sen
 | Web interface | Working, manually checked | Chromium walkthrough of the final code on a fresh database, plus 360 px overflow check. No automated UI tests, no screen-reader audit |
 | `client/manage.py` | Working | end-to-end test against a live server (upload, publish, delete) |
 | Native OpenSSL, zlib, Python tests | Working | real runs |
-| sysbench, fio, iperf3, CPU steal, Linux system info | Working in a Linux/arm64 container | `tests/tools/check.sh` runs the real client and validates its output with the server schema; fio used tmpfs scratch (command check, not a measurement). iperf3 over loopback only |
+| sysbench, tinymembench, fio, iperf3, CPU steal, Linux system info | Working in a Linux/arm64 container | `tests/tools/check.sh` runs the real client and validates its output with the server schema; fio used tmpfs scratch (command check, not a measurement). iperf3 over loopback only |
 | IPv6 iperf3 | Working over loopback | one manual run against `::1` via `localhost`; no real IPv6 path |
 | TLS timing | Untested | needs a host with a trusted certificate |
 | YABS adapter | Untested with real YABS | only checksum refusal is tested; system information only |
@@ -22,7 +22,7 @@ Debian container (real tools). Nothing has been deployed; no e-mail has been sen
 | Compose stack, proxy limits, backup/restore | Working locally | `scripts/smoke.sh` |
 | CI workflow | Untested | never run on GitHub (nothing pushed) |
 | TLS, monitoring, load test, off-host backups, privacy notice | Not done | Gate 5 |
-| Memory latency, STREAM-like bandwidth, Geekbench, YABS benchmarks | Not implemented | |
+| STREAM, Geekbench, YABS benchmarks, temperature tracking | Not implemented | |
 | Accounts, composite scoring, independent verification | Not implemented | tables exist, unused |
 | Benchmark client on non-Linux | Partial | runs on macOS (checked with Python 3.9 and 3.12); CPU model and steal are limited. Linux on ARM often reports no CPU model |
 

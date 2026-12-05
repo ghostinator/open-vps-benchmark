@@ -26,6 +26,8 @@ METRICS = {
     'cpu_python_sha256': _m('python-sha256-loop-v1', {'iterations_per_second': UP}, False),
     'memory_sysbench_read': _m('sysbench-memory-seq-1m-v1', {'mib_per_second': UP}),
     'memory_sysbench_write': _m('sysbench-memory-seq-1m-v1', {'mib_per_second': UP}),
+    'memory_tinymembench': _m('tinymembench-v1', {'memcpy_bytes_per_second': UP, 'memset_bytes_per_second': UP,
+                                                  'extra_latency_64m_ns': DOWN, 'extra_latency_64m_dual_ns': DOWN}),
     'memory_page_touch': _m('python-page-touch-v1', {'pages_per_second': UP}, False),
     'disk_randread_4k': _m('fio-q1-direct-v1', _FIO),
     'disk_randwrite_4k': _m('fio-q1-direct-v1', _FIO),

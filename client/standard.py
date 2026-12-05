@@ -118,6 +118,33 @@ def sysbench_memory(operation, seconds, repeats):
                    'mib_per_second', cmd, tool_version('sysbench'))
 
 
+def parse_tinymembench(text):
+    def bandwidth(name):
+        return float(re.search(rf'^ {name}\s+:\s+([\d.]+) MB/s', text, re.M)[1]) * 1e6  # tool's MB is 10^6 bytes
+
+    # First 64 MiB row belongs to the first latency table (normal pages). Values are time added beyond L1.
+    latency = re.search(r'^\s*67108864 :\s+([\d.]+) ns\s+/\s+([\d.]+) ns', text, re.M)
+    return {'memcpy_bytes_per_second': bandwidth('standard memcpy'), 'memset_bytes_per_second': bandwidth('standard memset'),
+            'extra_latency_64m_ns': float(latency[1]), 'extra_latency_64m_dual_ns': float(latency[2])}
+
+
+def tinymembench():
+    method = 'tinymembench-v1'
+    if not shutil.which('tinymembench'):
+        return skipped(method, 'tinymembench_not_installed')
+    version = []
+
+    def once():  # takes several minutes and repeats internally; it has no options, not even --version
+        out = execute(['tinymembench'], 1800)
+        version.append(clean(out.splitlines()[0].split(' (')[0]))
+        return parse_tinymembench(out)
+
+    record = measure(method, 1, once, 'memcpy_bytes_per_second', ['tinymembench'])
+    if version:
+        record['tool_version'] = version[0]
+    return record
+
+
 # ---- Disk ------------------------------------------------------------------------------------
 
 def _fio_side(side):

@@ -32,6 +32,7 @@ function format(key, value) {
   if (key.endsWith('bandwidth_bytes_per_second')) return `${n(value / 1048576)} MiB/s`;
   if (key.endsWith('bytes_per_second')) return `${n(value / 1e6)} MB/s`;
   if (key === 'bits_per_second') return `${n(value / 1e6)} Mbit/s`;
+  if (key.startsWith('extra_latency')) return `${n(value, 1)} ns`;
   if (key.endsWith('_ns')) return `${n(value / 1000)} µs`;
   if (key.endsWith('_ms')) return `${n(value, 3)} ms`;
   if (key === 'mib_per_second') return `${n(value)} MiB/s`;

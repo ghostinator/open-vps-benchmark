@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build the pinned tool image, run the real client in it and validate its output with the server schema.
-# Needs Docker, and PYTHON with requirements.txt installed.
+# Needs Docker, and PYTHON with requirements.txt installed. Takes about 8 minutes (tinymembench).
 set -eu
 cd "$(dirname "$0")/../.."
 # Separate build context: the root .dockerignore deliberately excludes client/ from the server image.

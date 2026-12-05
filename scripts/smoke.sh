@@ -10,7 +10,7 @@ export COMPOSE_PROJECT_NAME=ovbsmoke COMPOSE_ENV_FILES="$tmp/env" ENV_FILE="$tmp
 export API_PORT=${API_PORT:-18000} PROXY_PORT=${PROXY_PORT:-18080}
 openssl rand -hex 24 > "$tmp/db_password"
 printf 'API_DB_PASSWORD=%s\nWORKER_DB_PASSWORD=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > "$tmp/env"
-trap '$COMPOSE --profile proxy --profile email down -v --rmi local >/dev/null 2>&1; rm -rf "$tmp"' EXIT
+trap '$COMPOSE --profile proxy --profile email down -v --rmi local >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
 fail() { echo "SMOKE FAIL: $*" >&2; $COMPOSE logs --tail 30 >&2; exit 1; }
 
 $COMPOSE --profile email build -q

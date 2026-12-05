@@ -13,6 +13,12 @@ SYSBENCH_MEM = 'Total operations: 10 ( 5.00 per second)\n\n102400.00 MiB transfe
 OPENSSL = '+H:16384\n+F:22:AES-256-GCM:2000000000.50\n'
 SIDE = {'iops': 100.0, 'bw': 400, 'bw_bytes': 409600, 'clat_ns': {'percentile': {'50.000000': 10, '95.000000': 20, '99.000000': 30}}}
 FIO = {'jobs': [{'error': 0, 'read': SIDE, 'write': {**SIDE, 'iops': 40.0}}]}
+# Lines copied from a real tinymembench 0.4.9 run (normal-page table first, huge-page table second).
+TINYMEMBENCH = ('tinymembench v0.4.9 (simple benchmark for memory throughput and latency)\n'
+                ' standard memcpy                                      :  29476.9 MB/s (1.6%)\n'
+                ' standard memset                                      : 113229.3 MB/s (19.2%)\n'
+                '  67108864 :   90.7 ns          /   114.2 ns \n'
+                '  67108864 :   90.9 ns          /   107.7 ns \n')
 IPERF = {'end': {'sum_sent': {'bits_per_second': 9e9, 'retransmits': 3}, 'sum_received': {'bits_per_second': 8e9},
                  'streams': [{'sender': {'mean_rtt': 1500}}]}}
 
@@ -21,6 +27,12 @@ class Parsers(unittest.TestCase):
     def test_sysbench(self):
         self.assertEqual(standard.parse_sysbench_cpu(SYSBENCH_CPU), {'events_per_second': 1234.56})
         self.assertEqual(standard.parse_sysbench_memory(SYSBENCH_MEM), {'mib_per_second': 10234.5})
+
+    def test_tinymembench_takes_first_latency_table(self):
+        parsed = standard.parse_tinymembench(TINYMEMBENCH)
+        self.assertEqual((parsed['extra_latency_64m_ns'], parsed['memcpy_bytes_per_second']), (90.7, 29476.9e6))
+        self.assertEqual(set(parsed), set(METRICS['memory_tinymembench']['values']))
+        self.assertRaises(TypeError, standard.parse_tinymembench, 'tinymembench v0.4.9\n')
 
     def test_openssl(self):
         self.assertEqual(standard.parse_openssl(OPENSSL), {'bytes_per_second': 2000000000.5})
