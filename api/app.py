@@ -341,8 +341,12 @@ def ranked_metric(metric):
 
 
 def measured(metric, profile, provider, region):
-    """SQL for rows comparable on one metric: same profile and same method version only."""
+    """SQL for rows comparable on one metric: same method version, and same profile unless the test ignores it."""
     name, key, spec = ranked_metric(metric)
+    if spec['any_profile']:
+        profile = None
+    elif profile is None:
+        raise HTTPException(422, 'Ranking requires a profile')
     sql = ("SELECT id,sanitized_data,published_at,(sanitized_data->'metrics'->%s::text->'values'->>%s::text)::float8 AS value "
            f"FROM public_results WHERE sanitized_data->'metrics'->%s::text->>'method'=%s::text AND {FILTERS} "
            "AND sanitized_data->'metrics'->%s::text->'values'->>%s::text IS NOT NULL")
@@ -353,7 +357,8 @@ def measured(metric, profile, provider, region):
 @app.get('/api/v1/methodology')
 def methodology():
     return {'scoring': {'version': 1, 'composite_score': None,
-                        'ranking': 'One metric at a time, within one profile and one method version, by the median of repeated samples.',
+                        'ranking': 'One metric at a time, within one method version and one profile, by the median of repeated samples. '
+                                   'Public-server network tests are identical in every profile and rank together.',
                         'verification': 'All results are self-reported and unverified.'},
             'profiles': PROFILE_NAMES, 'metrics': METRICS}
 
@@ -381,9 +386,8 @@ def leaderboard(limit: int = Query(20, ge=1, le=100), metric: str | None = Query
                 profile: ProfileName = None, provider: Name = None, region: Name = None):
     if metric is None:
         return listing(limit, 0, profile, provider, region)
-    if profile is None:
-        raise HTTPException(422, 'Ranking requires a profile')
     sql, params, spec, direction = measured(metric, profile, provider, region)
+    profile = None if spec['any_profile'] else profile
     order = 'DESC' if direction == 'higher' else 'ASC'
     rows = many(f'{sql} ORDER BY value {order},published_at,id LIMIT %s', (*params, limit))
     return {'metric': metric, 'profile': profile, 'method': spec['method'], 'better': direction,
@@ -392,9 +396,10 @@ def leaderboard(limit: int = Query(20, ge=1, le=100), metric: str | None = Query
 
 
 @app.get('/api/v1/history')
-def history(metric: str = Query(max_length=80), profile: str = Query(pattern=f'^({"|".join(PROFILE_NAMES)})$'),
+def history(metric: str = Query(max_length=80), profile: ProfileName = None,
             provider: Name = None, region: Name = None):
     sql, params, spec, direction = measured(metric, profile, provider, region)
+    profile = None if spec['any_profile'] else profile
     rows = many("SELECT date_trunc('week',published_at AT TIME ZONE 'UTC')::date AS week,count(*),"
                 'percentile_cont(0.5) WITHIN GROUP (ORDER BY value),min(value),max(value) '
                 f'FROM ({sql}) m GROUP BY week ORDER BY week DESC LIMIT 104', params)

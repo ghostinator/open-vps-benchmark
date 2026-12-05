@@ -258,16 +258,23 @@ def iperf_udp(host, port, seconds, repeats):
                   parse_iperf_udp, 'jitter_ms')
 
 
-# Fixed list, never fetched at run time: location -> (operator, host, first port, last port, answers UDP).
+# Fixed lists, never fetched at run time: location -> (operator, host, first port, last port).
 # Chosen from github.com/R0GGER/public-iperf3-servers. The operator is part of the method version, so a
 # replacement server must change it and starts a new ranking group. Keep api/models.py in step.
-# UDP is on only where a live test got an answer (2026-12-05), whatever the list claims.
-PUBLIC_SERVERS = {
-    'nyc': ('leaseweb', 'speedtest.nyc1.us.leaseweb.net', 5201, 5210, False),
-    'lax': ('clouvider', 'la.speedtest.clouvider.net', 5200, 5209, True),
-    'ams': ('eranium', 'iperf-ams-nl.eranium.net', 5201, 5210, False),
-    'sin': ('ovh', 'sgp.proof.ovh.net', 5201, 5210, False),
+PUBLIC_SERVERS = {  # TCP
+    'nyc': ('leaseweb', 'speedtest.nyc1.us.leaseweb.net', 5201, 5210),
+    'lax': ('clouvider', 'la.speedtest.clouvider.net', 5200, 5209),
+    'ams': ('eranium', 'iperf-ams-nl.eranium.net', 5201, 5210),
+    'sin': ('ovh', 'sgp.proof.ovh.net', 5201, 5210),
 }
+# UDP only where a live test got an answer (2026-12-05), whatever the list claims. No New York or Singapore
+# server answered; 'iad' (Ashburn, Virginia) is its own location rather than a stand-in for New York.
+UDP_SERVERS = {
+    'iad': ('clouvider', 'ash.speedtest.clouvider.net', 5200, 5209),
+    'lax': ('clouvider', 'la.speedtest.clouvider.net', 5200, 5209),
+    'ams': ('clouvider', 'ams.speedtest.clouvider.net', 5200, 5209),
+}
+PUBLIC_LOCATIONS = ('nyc', 'iad', 'lax', 'ams', 'sin')
 # kind -> (method tag, iperf3 flags, parser, primary value)
 PUBLIC_TESTS = {
     'tcp_upload': ('tcp8', ['-P', '8'], parse_iperf_tcp, 'bits_per_second'),
@@ -279,17 +286,21 @@ PUBLIC_SECONDS = 10
 PORT_ERRORS = ('busy', 'unable to connect to server', 'unable to receive control message')
 
 
+def public_server(location, kind):
+    return (UDP_SERVERS if kind == 'udp' else PUBLIC_SERVERS)[location]
+
+
 def public_kinds(location):
-    return [kind for kind in PUBLIC_TESTS if kind != 'udp' or PUBLIC_SERVERS[location][4]]
+    return [kind for kind in PUBLIC_TESTS if location in (UDP_SERVERS if kind == 'udp' else PUBLIC_SERVERS)]
 
 
 def public_name(location, kind):
     return (f'network_public_{location}_{kind}_ipv4',
-            f'iperf3-public-{location}-{PUBLIC_SERVERS[location][0]}-{PUBLIC_TESTS[kind][0]}-v1')
+            f'iperf3-public-{location}-{public_server(location, kind)[0]}-{PUBLIC_TESTS[kind][0]}-v1')
 
 
 def public_iperf(location, kind):
-    _, host, first, last, _ = PUBLIC_SERVERS[location]
+    _, host, first, last = public_server(location, kind)
     method = public_name(location, kind)[1]
     _, flags, parse, primary = PUBLIC_TESTS[kind]
     if not shutil.which('iperf3'):
@@ -317,7 +328,7 @@ def public_iperf(location, kind):
 
 def public_network(progress=print):
     metrics = {}
-    for location in PUBLIC_SERVERS:
+    for location in PUBLIC_LOCATIONS:
         for kind in public_kinds(location):  # strictly one at a time
             name = public_name(location, kind)[0]
             progress(f'  {name} ...')

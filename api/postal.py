@@ -2,6 +2,7 @@
 import json, os, socket, ssl, urllib.error, urllib.request
 
 POSTAL_HOST = 'https://app.ghosties.email'
+USER_AGENT = 'open-vps-benchmark/0.4'  # the Cloudflare proxy rejects Python's default (error 1010)
 
 
 class PostalError(RuntimeError):
@@ -31,7 +32,8 @@ def send_report(recipient, subject, body, tag=None, opener=None):
     if tag:
         message['tag'] = tag  # echoed in webhooks for reconciliation
     req = urllib.request.Request(url + '/api/v1/send/message', data=json.dumps(message).encode(),
-                                 headers={'Content-Type': 'application/json', 'X-Server-API-Key': key}, method='POST')
+                                 headers={'Content-Type': 'application/json', 'User-Agent': USER_AGENT,
+                                          'X-Server-API-Key': key}, method='POST')
     try:
         with (opener or _open)(req, timeout=15) as response:
             payload = json.load(response)

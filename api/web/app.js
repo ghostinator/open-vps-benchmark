@@ -93,8 +93,8 @@ const pages = {
       h('input', { type: 'checkbox', 'aria-label': `Compare rank ${e.rank}`, onchange: ev => ev.target.checked ? chosen.add(e.id) : chosen.delete(e.id) }),
       e.rank, h('a', { href: `#/r/${e.id}` }, format(key, e.value)), ...server(e.result), day(e.published_at)]);
     const exportParams = new URLSearchParams([['profile', state.profile]]);
-    return [h('p', { class: 'muted' }, `Method ${data.method}. ${data.better === 'higher' ? 'Higher' : 'Lower'} is better. Only identical profile and method are ranked together.`),
-      state.metric.startsWith('network_public_') && h('p', { class: 'muted' }, 'Measured against one shared public server per location. Server load and time of day affect results.'),
+    return [h('p', { class: 'muted' }, `Method ${data.method}. ${data.better === 'higher' ? 'Higher' : 'Lower'} is better. Only identical methods${data.profile ? ' and profiles' : ''} are ranked together.`),
+      state.metric.startsWith('network_public_') && h('p', { class: 'muted' }, 'Measured against one shared public server per location, with all profiles ranked together. Server load and time of day affect results.'),
       rows.length ? table(['Compare', '#', 'Result', ...SERVER_HEADS, 'Published'], rows) : h('p', {}, 'No published results match yet.'),
       action('Compare selected', () => {
         if (chosen.size < 2 || chosen.size > 4) throw new Error('Select two to four results.');
@@ -130,8 +130,8 @@ const pages = {
         if (!m || m.values[key] == null) return '—';
         let text = format(key, m.values[key]);
         if (i && base && base.values[key]) {
-          const ownEndpoint = name.startsWith('network_') && !name.startsWith('network_public_');
-          const same = m.method === base.method && e.result.profile === items[0].result.profile && !ownEndpoint;
+          const publicServer = name.startsWith('network_public_');
+          const same = m.method === base.method && (publicServer || (!name.startsWith('network_') && e.result.profile === items[0].result.profile));
           const change = (m.values[key] / base.values[key] - 1) * 100;
           text += same ? ` (${change >= 0 ? '+' : ''}${change.toFixed(1)} %)` : ' (not comparable)';
         }

@@ -20,7 +20,8 @@ LIMITATIONS = ['Results are self-reported and unverified',
                'YABS integration is restricted to system information']
 
 
-DATA_WARNING = (f'--public-network sends traffic to {len(standard.PUBLIC_SERVERS)} third-party iperf3 servers, which see this '
+PUBLIC_HOSTS = {s[1] for s in (*standard.PUBLIC_SERVERS.values(), *standard.UDP_SERVERS.values())}
+DATA_WARNING = (f'--public-network sends traffic to {len(PUBLIC_HOSTS)} third-party iperf3 servers, which see this '
                 'machine\'s IP address. About 80 seconds of transfer at full line rate: roughly 1 GB per 100 Mbit/s '
                 'of bandwidth (up to 10 GB at 1 Gbit/s, 100 GB at 10 Gbit/s). Check your data allowance.')
 

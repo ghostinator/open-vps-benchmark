@@ -22,7 +22,7 @@ def server_url(value):
 
 
 def call(server, method, path, body=None, token=None):
-    headers = {'Content-Type': 'application/json'}
+    headers = {'Content-Type': 'application/json', 'User-Agent': 'open-vps-benchmark/0.4'}  # some proxies block the default
     if token:
         headers['Authorization'] = 'Bearer ' + token
     data = None if body is None else json.dumps(body).encode()
@@ -103,7 +103,8 @@ def compare(a):
                 value = (record.get('values') or {}).get(key)
                 if value is None:
                     cells.append('-')
-                elif record.get('method') != base.get('method') or len({d.get('profile') for d in documents}) > 1:
+                elif record.get('method') != base.get('method') or (
+                        not name.startswith('network_public_') and len({d.get('profile') for d in documents}) > 1):
                     cells.append(f'{value:,.2f} (not comparable)')
                 else:
                     change = f' ({(value / base["values"][key] - 1) * 100:+.1f}%)' if base['values'][key] else ''

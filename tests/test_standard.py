@@ -67,7 +67,9 @@ class Parsers(unittest.TestCase):
         self.assertEqual(standard.parse_iperf_tcp(obj)['rtt_ms'], 2.0)
 
     def test_public_servers_match_server_registry(self):
-        expected = dict(standard.public_name(loc, kind) for loc in standard.PUBLIC_SERVERS for kind in standard.public_kinds(loc))
+        expected = dict(standard.public_name(loc, kind) for loc in standard.PUBLIC_LOCATIONS for kind in standard.public_kinds(loc))
+        self.assertEqual(set(standard.PUBLIC_LOCATIONS), {*standard.PUBLIC_SERVERS, *standard.UDP_SERVERS})
+        self.assertTrue(all(METRICS[n]['any_profile'] for n in expected))
         registered = {n: m['method'] for n, m in METRICS.items() if n.startswith('network_public_')}
         self.assertEqual(registered, expected)
         self.assertTrue(all(METRICS[n]['ranked'] for n in expected))
@@ -83,7 +85,7 @@ class Parsers(unittest.TestCase):
         self.assertTrue(len(set(ports)) == 2 and all(5201 <= p <= 5210 for p in ports))
         with mock.patch.object(standard, 'iperf_json', return_value={'error': 'unable to read from stream socket'}) as run, \
                 mock.patch.object(standard.shutil, 'which', return_value='/x'), mock.patch.object(standard, 'tool_version', return_value=None):
-            record = standard.public_iperf('nyc', 'udp')
+            record = standard.public_iperf('iad', 'udp')
         self.assertEqual((record['status'], run.call_count), ('failed', 1))
         self.assertIn('-b', run.call_args.args[0])
 

@@ -209,8 +209,8 @@ class Integration(unittest.TestCase):
 
     def test_public_network_results_rank_per_location(self):
         ids = []
-        for nyc, lax in ((100e6, 900e6), (300e6, 50e6)):
-            data = result()
+        for nyc, lax, profile in ((100e6, 900e6, 'quick'), (300e6, 50e6, 'extended')):
+            data = result(profile=profile)
             for location, operator, value in (('nyc', 'leaseweb', nyc), ('lax', 'clouvider', lax)):
                 data['metrics'][f'network_public_{location}_tcp_download_ipv4'] = {
                     'status': 'ok', 'method': f'iperf3-public-{location}-{operator}-tcp8-v1', 'values': {'bits_per_second': value},
@@ -220,6 +220,11 @@ class Integration(unittest.TestCase):
             reply = self.client.get(f'/api/v1/leaderboard?metric=network_public_{location}_tcp_download_ipv4.bits_per_second&profile=quick')
             self.assertEqual([e['id'] for e in reply.json()['entries']], order, reply.text)
             self.assertNotIn('SECRET', reply.text)
+            self.assertIsNone(reply.json()['profile'])  # both profiles rank together
+        metric = 'metric=network_public_nyc_tcp_download_ipv4.bits_per_second'
+        self.assertEqual(self.client.get('/api/v1/history?' + metric).json()['points'][0]['count'], 2)
+        for route in ('leaderboard', 'history'):  # other metrics still need a profile
+            self.assertEqual(self.client.get(f'/api/v1/{route}?metric=cpu_zlib.bytes_per_second').status_code, 422)
 
     def test_web_and_headers(self):
         page = self.client.get('/')

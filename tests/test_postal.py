@@ -34,6 +34,7 @@ class Postal(unittest.TestCase):
         self.assertEqual(self.send(payload={'status': 'success', 'data': {'message_id': 'm'}}, seen=seen), {'message_id': 'm'})
         self.assertEqual(seen[0].full_url, 'https://app.ghosties.email/api/v1/send/message')
         self.assertEqual(json.loads(seen[0].data)['tag'], 't1')
+        self.assertTrue(seen[0].get_header('User-agent').startswith('open-vps-benchmark/'))
 
     def test_only_provably_unsent_failures_retry(self):
         def http(code):

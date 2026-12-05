@@ -12,11 +12,12 @@ _MIXED = {f'{side}_{key}': better for side in ('read', 'write') for key, better 
 _TCP = {'bits_per_second': UP, 'retransmits': DOWN, 'rtt_ms': DOWN}
 
 
-def _m(method, values, public=True, ranked=True):
-    return {'method': method, 'values': values, 'public': public, 'ranked': public and ranked}
+def _m(method, values, public=True, ranked=True, any_profile=False):
+    return {'method': method, 'values': values, 'public': public, 'ranked': public and ranked, 'any_profile': any_profile}
 
 
-# name -> method version, value keys (with better direction), whether it may be published, and whether it may be ranked.
+# name -> method version, value keys (with better direction), whether it may be published, whether it may be ranked,
+# and whether all profiles rank together.
 # network_tcp_* / network_udp_* depend on whichever endpoint the submitter chose, so they are never ranked.
 # network_public_* use one fixed server per location (added below) and are ranked per location.
 METRICS = {
@@ -46,14 +47,15 @@ METRICS = {
     'cpu_steal': _m('proc-stat-systemwide-v1', {'fraction': DOWN}),
     'yabs': _m('yabs-system-info-only-v1', {}, False),
 }
-# Mirrors PUBLIC_SERVERS in client/standard.py (a test keeps them in step; the server image has no client code).
-for _location, _operator, _udp in (('nyc', 'leaseweb', False), ('lax', 'clouvider', True), ('ams', 'eranium', False),
-                                   ('sin', 'ovh', False)):
-    _prefix = f'iperf3-public-{_location}-{_operator}'
+# Mirrors PUBLIC_SERVERS and UDP_SERVERS in client/standard.py (a test keeps them in step; the server image has
+# no client code). The test is identical in every profile, so these rank across profiles.
+for _location, _operator in (('nyc', 'leaseweb'), ('lax', 'clouvider'), ('ams', 'eranium'), ('sin', 'ovh')):
     for _direction in ('upload', 'download'):
-        METRICS[f'network_public_{_location}_tcp_{_direction}_ipv4'] = _m(f'{_prefix}-tcp8-v1', _TCP)
-    if _udp:
-        METRICS[f'network_public_{_location}_udp_ipv4'] = _m(f'{_prefix}-udp10m-v1', {'jitter_ms': DOWN, 'loss_percent': DOWN})
+        METRICS[f'network_public_{_location}_tcp_{_direction}_ipv4'] = _m(
+            f'iperf3-public-{_location}-{_operator}-tcp8-v1', _TCP, any_profile=True)
+for _location in ('iad', 'lax', 'ams'):
+    METRICS[f'network_public_{_location}_udp_ipv4'] = _m(
+        f'iperf3-public-{_location}-clouvider-udp10m-v1', {'jitter_ms': DOWN, 'loss_percent': DOWN}, any_profile=True)
 PROFILE_NAMES = ('quick', 'standard', 'extended')
 
 
