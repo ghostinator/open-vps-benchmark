@@ -83,6 +83,8 @@ class System(Strict):
 class Load(Strict):
     before: Annotated[list[Num], Field(max_length=3)] = []
     after: Annotated[list[Num], Field(max_length=3)] = []
+    temperature_before_c: Num | None = None
+    temperature_after_c: Num | None = None
 
 
 class Metric(Strict):

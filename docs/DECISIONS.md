@@ -32,3 +32,5 @@
 | nginx for edge limits | Standard, no code | In-process limiter (per-process, loses state) |
 | No database pool, ORM or async database layer | Not needed at this scale | Add `psycopg_pool` under load |
 | `cryptography` added | AES-GCM and webhook RSA verification are not in the standard library | Hand-rolled primitives (never) |
+| tinymembench for memory bandwidth and latency, `extended` profile only | Debian main, pinnable, parseable, covers both; it has no options and takes about six minutes | `mbw` (bandwidth only); STREAM (not packaged in Debian main as far as searched; would need compiling) |
+| Thermal readings are the hottest `/sys/class/thermal` zone before and after, private only | No tool needed; usually absent on virtual machines | `lm-sensors` |

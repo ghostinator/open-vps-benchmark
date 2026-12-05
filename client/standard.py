@@ -48,10 +48,12 @@ def measure(method, repeats, once, primary, command=None, version=None):
         samples = [r[primary] for r in runs]
         values = {k: statistics.median(r[k] for r in runs if k in r) for k in {k for r in runs for k in r}}
         mean = statistics.mean(samples)
+        # One sample says nothing about variation.
+        variation = None if len(samples) < 2 else statistics.pstdev(samples) / mean if mean else 0.0
     except FAILURES as exc:
         return {'status': 'failed', 'method': method, 'reason': str(exc)[:300]}
     record = {'status': 'ok', 'method': method, 'values': values, 'samples': samples,
-              'coefficient_of_variation': statistics.pstdev(samples) / mean if mean else 0.0}
+              'coefficient_of_variation': variation}
     if command:
         record['command'] = command
     if version:

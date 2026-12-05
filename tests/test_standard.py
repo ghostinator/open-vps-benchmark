@@ -53,6 +53,19 @@ class Parsers(unittest.TestCase):
             self.assertEqual(set(standard.parse_fio(FIO, standard.FIO_TESTS[name][0])), set(METRICS[name]['values']), name)
         self.assertEqual(set(standard.parse_iperf_tcp(IPERF)), set(METRICS['network_tcp_upload_ipv4']['values']))
 
+    def test_single_sample_has_no_variation(self):
+        self.assertIsNone(standard.measure('zlib-level6-v1', 1, lambda: {'bytes_per_second': 1.0}, 'bytes_per_second')['coefficient_of_variation'])
+
+    def test_temperature_reads_hottest_zone_or_nothing(self):
+        import benchmark
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(benchmark.temperature(d))
+            for index, text in enumerate(('41000', '55500', 'garbage')):
+                zone = pathlib.Path(d) / f'thermal_zone{index}'
+                zone.mkdir()
+                (zone / 'temp').write_text(text)
+            self.assertEqual(benchmark.temperature(d), 55.5)
+
     def test_failure_is_a_record_not_a_crash(self):
         def boom():
             raise RuntimeError('x' * 1000)

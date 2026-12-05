@@ -59,6 +59,19 @@ def cpu_steal():
         return None
 
 
+def temperature(root='/sys/class/thermal'):
+    """Hottest thermal zone in Celsius, or None. Most virtual machines expose none."""
+    readings = []
+    for path in pathlib.Path(root).glob('thermal_zone*/temp'):
+        try:
+            value = int(path.read_text()) / 1000
+        except (OSError, ValueError):
+            continue
+        if 0 <= value <= 200:
+            readings.append(value)
+    return max(readings, default=None)
+
+
 def yabs(script, sha256, work, seconds):
     method = 'yabs-system-info-only-v1'
     if not script:
@@ -161,7 +174,7 @@ def main(argv=None):
     if not (1 <= a.network_port <= 65535 and 1 <= a.tls_port <= 65535):
         p.error('Invalid port')
     for host in (a.network_host, a.tls_host):
-        if host and not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9._:-]{0,252}', host):
+        if host and not re.fullmatch(r'[A-Za-z0-9_:][A-Za-z0-9._:-]{0,252}', host):  # never starts with '-'
             p.error('Invalid host name or address')
     for value in (a.provider, a.region):
         if value and not re.fullmatch(r'[A-Za-z0-9 ._()+&-]{1,40}', value):
@@ -177,7 +190,7 @@ def main(argv=None):
         # Verify YABS first so a bad checksum fails before minutes of load.
         yabs_record = yabs(a.yabs_script, a.yabs_sha256, td, cfg['seconds'])
     load = lambda: list(os.getloadavg()) if hasattr(os, 'getloadavg') else []
-    load_before, steal_before, began = load(), cpu_steal(), time.monotonic()
+    load_before, heat_before, steal_before, began = load(), temperature(), cpu_steal(), time.monotonic()
     metrics = collect(a, cfg)
     steal_after, duration = cpu_steal(), time.monotonic() - began
     if steal_before and steal_after and steal_after[1] > steal_before[1]:
@@ -190,7 +203,8 @@ def main(argv=None):
     tools.update({t: v for t in ('openssl', 'sysbench', 'fio', 'iperf3') if (v := standard.tool_version(t))})
     result = {'schema_version': '0.3.0', 'run_id': str(uuid.uuid4()),
               'timestamp_utc': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'profile': a.profile,
-              'duration_seconds': duration, 'system': system_info(), 'load': {'before': load_before, 'after': load()},
+              'duration_seconds': duration, 'system': system_info(),
+              'load': {'before': load_before, 'after': load(), 'temperature_before_c': heat_before, 'temperature_after_c': temperature()},
               'tools': tools, 'metrics': metrics,
               'consent': {'resource_impact_approved': True, 'upload_approved': False, 'publication_approved': False, 'email_approved': False},
               'limitations': LIMITATIONS}

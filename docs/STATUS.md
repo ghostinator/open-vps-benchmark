@@ -20,9 +20,10 @@ Debian container (real tools). Nothing has been deployed; no e-mail has been sen
 | E-mail queue, double opt-in, limits, suppression, purge | Working with a fake sender | integration tests |
 | Postal adapter and webhooks | **Untested against Postal** | built from Postal's documentation and source; signature tested with a locally generated key |
 | Compose stack, proxy limits, backup/restore | Working locally | `scripts/smoke.sh` |
-| CI workflow | Untested | never run on GitHub (nothing pushed) |
+| CI workflow | Untested | never run on GitHub (nothing pushed). All local runs were arm64; amd64 package and image pins were checked against registry metadata only. Debian package pins will break at a point release and need updating |
 | TLS, monitoring, load test, off-host backups, privacy notice | Not done | Gate 5 |
-| STREAM, Geekbench, YABS benchmarks, temperature tracking | Not implemented | |
+| STREAM, Geekbench, YABS benchmarks | Not implemented | |
+| Temperature readings | Parser tested with fake sysfs files | never read from a real sensor |
 | Accounts, composite scoring, independent verification | Not implemented | tables exist, unused |
 | Benchmark client on non-Linux | Partial | runs on macOS (checked with Python 3.9 and 3.12); CPU model and steal are limited. Linux on ARM often reports no CPU model |
 

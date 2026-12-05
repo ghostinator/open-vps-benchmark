@@ -15,7 +15,8 @@ Only `extended` also runs tinymembench (once, several minutes).
 `cpu_python_sha256` always takes 3 samples. Each record stores the median of every value, the samples of the
 primary value, their coefficient of variation (population standard deviation / mean), the tool version and the
 command (scratch path, target host and port replaced by placeholders). Load average and Linux CPU steal are
-recorded across the whole run.
+recorded across the whole run, as are the hottest thermal zone before and after where the system exposes one
+(private; usually absent on virtual machines).
 
 ## Commands and method versions
 
