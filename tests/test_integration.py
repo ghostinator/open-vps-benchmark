@@ -207,6 +207,20 @@ class Integration(unittest.TestCase):
                     "metric=cpu_zlib.bytes_per_second'--&profile=quick", 'metric=cpu_zlib.bytes_per_second', 'limit=1000'):
             self.assertEqual(self.client.get('/api/v1/leaderboard?' + bad).status_code, 422, bad)
 
+    def test_public_network_results_rank_per_location(self):
+        ids = []
+        for nyc, lax in ((100e6, 900e6), (300e6, 50e6)):
+            data = result()
+            for location, operator, value in (('nyc', 'leaseweb', nyc), ('lax', 'clouvider', lax)):
+                data['metrics'][f'network_public_{location}_tcp_download_ipv4'] = {
+                    'status': 'ok', 'method': f'iperf3-public-{location}-{operator}-tcp8-v1', 'values': {'bits_per_second': value},
+                    'command': ['iperf3', '-c', 'SECRET.example']}
+            ids.append(self.publish(*self.upload(data)))
+        for location, order in (('nyc', [ids[1], ids[0]]), ('lax', [ids[0], ids[1]])):
+            reply = self.client.get(f'/api/v1/leaderboard?metric=network_public_{location}_tcp_download_ipv4.bits_per_second&profile=quick')
+            self.assertEqual([e['id'] for e in reply.json()['entries']], order, reply.text)
+            self.assertNotIn('SECRET', reply.text)
+
     def test_web_and_headers(self):
         page = self.client.get('/')
         self.assertIn("default-src 'self'", page.headers['content-security-policy'])

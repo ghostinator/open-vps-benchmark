@@ -94,6 +94,7 @@ const pages = {
       e.rank, h('a', { href: `#/r/${e.id}` }, format(key, e.value)), ...server(e.result), day(e.published_at)]);
     const exportParams = new URLSearchParams([['profile', state.profile]]);
     return [h('p', { class: 'muted' }, `Method ${data.method}. ${data.better === 'higher' ? 'Higher' : 'Lower'} is better. Only identical profile and method are ranked together.`),
+      state.metric.startsWith('network_public_') && h('p', { class: 'muted' }, 'Measured against one shared public server per location. Server load and time of day affect results.'),
       rows.length ? table(['Compare', '#', 'Result', ...SERVER_HEADS, 'Published'], rows) : h('p', {}, 'No published results match yet.'),
       action('Compare selected', () => {
         if (chosen.size < 2 || chosen.size > 4) throw new Error('Select two to four results.');
@@ -129,14 +130,15 @@ const pages = {
         if (!m || m.values[key] == null) return '—';
         let text = format(key, m.values[key]);
         if (i && base && base.values[key]) {
-          const same = m.method === base.method && e.result.profile === items[0].result.profile && !name.startsWith('network_');
+          const ownEndpoint = name.startsWith('network_') && !name.startsWith('network_public_');
+          const same = m.method === base.method && e.result.profile === items[0].result.profile && !ownEndpoint;
           const change = (m.values[key] / base.values[key] - 1) * 100;
           text += same ? ` (${change >= 0 ? '+' : ''}${change.toFixed(1)} %)` : ' (not comparable)';
         }
         return text;
       })];
     });
-    return [h('h1', {}, 'Comparison'), h('p', { class: 'muted' }, 'Percentages are relative to the first column. Network results depend on the chosen endpoint and are not compared.'),
+    return [h('h1', {}, 'Comparison'), h('p', { class: 'muted' }, 'Percentages are relative to the first column. Network results against a submitter-chosen server are not compared; public-server results are compared per location.'),
       table(['Metric', ...items.map(e => h('a', { href: `#/r/${e.id}` }, `${e.result.provider || 'Unnamed'} · ${e.result.profile} · ${day(e.published_at)}`))], rows)];
   },
 

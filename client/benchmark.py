@@ -16,8 +16,13 @@ LIMITATIONS = ['Results are self-reported and unverified',
                'cpu_python_sha256 and memory_page_touch are exploratory and not comparable across systems',
                'Memory latency only in the extended profile with tinymembench; neither memory tool is STREAM',
                'Disk tests may affect production I/O and see provider caches',
-               'Network results depend on the chosen user-authorized endpoint and are not comparable across endpoints',
+               'Results from --network-host are not comparable across endpoints; public-server results only within one location and are noisy',
                'YABS integration is restricted to system information']
+
+
+DATA_WARNING = (f'--public-network sends traffic to {len(standard.PUBLIC_SERVERS)} third-party iperf3 servers, which see this '
+                'machine\'s IP address. About 80 seconds of transfer at full line rate: roughly 1 GB per 100 Mbit/s '
+                'of bandwidth (up to 10 GB at 1 Gbit/s, 100 GB at 10 Gbit/s). Check your data allowance.')
 
 
 def python_sha256(cfg):
@@ -145,6 +150,8 @@ def collect(a, cfg):
         metrics['network_dns'] = standard.dns_lookup(host, n)
     if a.tls_host:
         metrics['network_tls'] = standard.tls_handshake(a.tls_host, a.tls_port, n)
+    if a.public_network:
+        metrics.update(standard.public_network())
     return metrics
 
 
@@ -158,6 +165,9 @@ def parser():
     p.add_argument('--network-host', help='Explicit opt-in to iperf3 traffic to this server (you must be authorized)')
     p.add_argument('--network-port', type=int, default=5201)
     p.add_argument('--network-ipv6', action='store_true', help='Also run iperf3 over IPv6')
+    p.add_argument('--public-network', action='store_true',
+                   help='Explicit opt-in to iperf3 tests against a fixed list of public servers (uses much data)')
+    p.add_argument('--accept-data-use', action='store_true', help='Acknowledge the data used by --public-network')
     p.add_argument('--tls-host', help='Explicit opt-in to TLS handshake timing against this host')
     p.add_argument('--tls-port', type=int, default=443)
     p.add_argument('--yabs-script', help='Previously downloaded, reviewed local YABS script')
@@ -171,6 +181,8 @@ def main(argv=None):
     a = p.parse_args(argv)
     if not a.accept_impact:
         p.error('Resource impact approval required: --accept-impact')
+    if a.public_network and not a.accept_data_use:
+        p.error(DATA_WARNING + ' Add --accept-data-use to proceed.')
     if not (1 <= a.network_port <= 65535 and 1 <= a.tls_port <= 65535):
         p.error('Invalid port')
     for host in (a.network_host, a.tls_host):
@@ -186,6 +198,8 @@ def main(argv=None):
         p.error('Output exists; will not overwrite')
     cfg = PROFILES[a.profile]
     print('Running locally. No data will be uploaded or emailed.', flush=True)
+    if a.public_network:
+        print(DATA_WARNING, flush=True)
     with tempfile.TemporaryDirectory(prefix='ovb-yabs-') as td:
         # Verify YABS first so a bad checksum fails before minutes of load.
         yabs_record = yabs(a.yabs_script, a.yabs_sha256, td, cfg['seconds'])

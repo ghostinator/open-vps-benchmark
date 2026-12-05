@@ -4,7 +4,7 @@ Every module returns one metric record: status, method version, median values, r
 value, coefficient of variation, tool version and the exact command (private paths and hosts redacted).
 Changing a command or a parser requires a new method version.
 """
-import json, pathlib, random, re, shutil, socket, ssl, statistics, subprocess, tempfile, time, zlib
+import json, pathlib, random, re, shutil, socket, ssl, statistics, subprocess, sys, tempfile, time, zlib
 
 # name -> (fio --rw, --bs)
 FIO_TESTS = {'disk_randread_4k': ('randread', '4k'), 'disk_randwrite_4k': ('randwrite', '4k'),
@@ -199,7 +199,7 @@ def fio(directory, name, seconds, size_mib, repeats):
     return record
 
 
-# ---- Network (only against a user-authorised endpoint) ----------------------------------------
+# ---- Network (a user-authorised endpoint, or the fixed public list on explicit opt-in) --------
 
 def parse_iperf_tcp(obj):
     if obj.get('error'):
@@ -208,17 +208,30 @@ def parse_iperf_tcp(obj):
     out = {'bits_per_second': float(end['sum_received']['bits_per_second'])}  # receiver side: bytes that arrived
     if 'retransmits' in end.get('sum_sent', {}):
         out['retransmits'] = float(end['sum_sent']['retransmits'])
-    rtt = (end.get('streams') or [{}])[0].get('sender', {}).get('mean_rtt')
-    if rtt:
-        out['rtt_ms'] = rtt / 1000
+    rtts = [rtt for s in end.get('streams') or [] if (rtt := s.get('sender', {}).get('mean_rtt'))]
+    if rtts and sys.platform.startswith('linux'):  # microseconds on Linux; macOS reports another unit
+        out['rtt_ms'] = statistics.mean(rtts) / 1000
     return out
 
 
 def parse_iperf_udp(obj):
     if obj.get('error'):
         raise RuntimeError(str(obj['error']))
-    total = obj['end']['sum']
+    total = obj['end'].get('sum_received') or obj['end']['sum']  # older iperf3 only has 'sum'
+    if total.get('packets') == 0:
+        raise RuntimeError('no UDP packets reported')
     return {'jitter_ms': float(total['jitter_ms']), 'loss_percent': float(total['lost_percent'])}
+
+
+def iperf_json(cmd, timeout):
+    p = subprocess.run(cmd, timeout=timeout, capture_output=True, text=True, check=False)
+    try:
+        obj = json.loads(p.stdout)
+    except ValueError:
+        raise RuntimeError(f'iperf3 exited {p.returncode}: {(p.stderr or p.stdout)[:200]}') from None
+    if p.returncode and not obj.get('error'):  # with -J, failures are explained inside the JSON
+        raise RuntimeError(f'iperf3 exited {p.returncode}')
+    return obj
 
 
 def _iperf(method, host, port, seconds, repeats, flags, parse, primary):
@@ -228,7 +241,7 @@ def _iperf(method, host, port, seconds, repeats, flags, parse, primary):
         return skipped(method, 'iperf3_not_installed')
     cmd = ['iperf3', '-c', host, '-p', str(port), '-t', str(seconds), '-J', *flags]
     public = [*cmd[:2], '<target>', '-p', '<port>', *cmd[5:]]
-    record = measure(method, repeats, lambda: parse(json.loads(execute(cmd, seconds + 25))),
+    record = measure(method, repeats, lambda: parse(iperf_json(cmd, seconds + 25)),
                      primary, public, tool_version('iperf3'))
     if 'reason' in record:
         record['reason'] = record['reason'].replace(host, '<target>')
@@ -243,6 +256,75 @@ def iperf_tcp(host, port, seconds, repeats, download=False, ipv6=False):
 def iperf_udp(host, port, seconds, repeats):
     return _iperf('iperf3-udp-10mbit-v1', host, port, seconds, repeats, ['-4', '-u', '-b', '10M'],
                   parse_iperf_udp, 'jitter_ms')
+
+
+# Fixed list, never fetched at run time: location -> (operator, host, first port, last port, answers UDP).
+# Chosen from github.com/R0GGER/public-iperf3-servers. The operator is part of the method version, so a
+# replacement server must change it and starts a new ranking group. Keep api/models.py in step.
+# UDP is on only where a live test got an answer (2026-12-05), whatever the list claims.
+PUBLIC_SERVERS = {
+    'nyc': ('leaseweb', 'speedtest.nyc1.us.leaseweb.net', 5201, 5210, False),
+    'lax': ('clouvider', 'la.speedtest.clouvider.net', 5200, 5209, True),
+    'ams': ('eranium', 'iperf-ams-nl.eranium.net', 5201, 5210, False),
+    'sin': ('ovh', 'sgp.proof.ovh.net', 5201, 5210, False),
+}
+# kind -> (method tag, iperf3 flags, parser, primary value)
+PUBLIC_TESTS = {
+    'tcp_upload': ('tcp8', ['-P', '8'], parse_iperf_tcp, 'bits_per_second'),
+    'tcp_download': ('tcp8', ['-P', '8', '-R'], parse_iperf_tcp, 'bits_per_second'),
+    'udp': ('udp10m', ['-u', '-b', '10M'], parse_iperf_udp, 'jitter_ms'),  # never flood a shared server
+}
+PUBLIC_SECONDS = 10
+# Another port may help: the server is busy, or that port in its range is not listening.
+PORT_ERRORS = ('busy', 'unable to connect to server', 'unable to receive control message')
+
+
+def public_kinds(location):
+    return [kind for kind in PUBLIC_TESTS if kind != 'udp' or PUBLIC_SERVERS[location][4]]
+
+
+def public_name(location, kind):
+    return (f'network_public_{location}_{kind}_ipv4',
+            f'iperf3-public-{location}-{PUBLIC_SERVERS[location][0]}-{PUBLIC_TESTS[kind][0]}-v1')
+
+
+def public_iperf(location, kind):
+    _, host, first, last, _ = PUBLIC_SERVERS[location]
+    method = public_name(location, kind)[1]
+    _, flags, parse, primary = PUBLIC_TESTS[kind]
+    if not shutil.which('iperf3'):
+        return skipped(method, 'iperf3_not_installed')
+    ports = random.sample(range(first, last + 1), 3)
+    used = []
+
+    def once():
+        for attempt, port in enumerate(ports, 1):
+            cmd = ['iperf3', '-c', host, '-p', str(port), '-t', str(PUBLIC_SECONDS), '-J',
+                   '--connect-timeout', '5000', '-4', *flags]
+            used[:] = cmd
+            try:
+                return parse(iperf_json(cmd, PUBLIC_SECONDS + 30))
+            except RuntimeError as exc:
+                if attempt == len(ports) or not any(text in str(exc) for text in PORT_ERRORS):
+                    raise
+                time.sleep(3)
+
+    record = measure(method, 1, once, primary, version=tool_version('iperf3'))
+    if record['status'] == 'ok':
+        record['command'] = list(used)
+    return record
+
+
+def public_network(progress=print):
+    metrics = {}
+    for location in PUBLIC_SERVERS:
+        for kind in public_kinds(location):  # strictly one at a time
+            name = public_name(location, kind)[0]
+            progress(f'  {name} ...')
+            metrics[name] = public_iperf(location, kind)
+            if metrics[name]['status'] != 'skipped':
+                time.sleep(2)
+    return metrics
 
 
 def dns_lookup(host, repeats):

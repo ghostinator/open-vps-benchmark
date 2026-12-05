@@ -1,6 +1,7 @@
 """Parser and safety tests. sysbench/fio fixtures are hand-written from their documented formats;
 tests/tools/check.sh runs the same modules against the real tools."""
-import json, pathlib, sys, tempfile, unittest
+import contextlib, io, json, pathlib, sys, tempfile, unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'client'))
@@ -19,6 +20,7 @@ TINYMEMBENCH = ('tinymembench v0.4.9 (simple benchmark for memory throughput and
                 ' standard memset                                      : 113229.3 MB/s (19.2%)\n'
                 '  67108864 :   90.7 ns          /   114.2 ns \n'
                 '  67108864 :   90.9 ns          /   107.7 ns \n')
+LINUX = mock.patch.object(sys, 'platform', 'linux')  # RTT is only read on Linux
 IPERF = {'end': {'sum_sent': {'bits_per_second': 9e9, 'retransmits': 3}, 'sum_received': {'bits_per_second': 8e9},
                  'streams': [{'sender': {'mean_rtt': 1500}}]}}
 
@@ -44,10 +46,54 @@ class Parsers(unittest.TestCase):
         self.assertEqual((mixed['read_iops'], mixed['write_latency_p99_ns']), (100, 30))
         self.assertRaises(RuntimeError, standard.parse_fio, {'jobs': [{'error': 5}]}, 'read')
 
+    def test_rtt_ignored_off_linux(self):
+        with mock.patch.object(sys, 'platform', 'darwin'):
+            self.assertNotIn('rtt_ms', standard.parse_iperf_tcp(IPERF))
+
+    def test_udp_prefers_receiver_summary(self):
+        end = {'sum': {'jitter_ms': 9, 'lost_percent': 9}, 'sum_received': {'jitter_ms': 1, 'lost_percent': 2, 'packets': 5}}
+        self.assertEqual(standard.parse_iperf_udp({'end': end}), {'jitter_ms': 1.0, 'loss_percent': 2.0})
+        end['sum_received']['packets'] = 0
+        self.assertRaises(RuntimeError, standard.parse_iperf_udp, {'end': end})
+
+    @LINUX
     def test_iperf_uses_receiver_side(self):
         self.assertEqual(standard.parse_iperf_tcp(IPERF), {'bits_per_second': 8e9, 'retransmits': 3, 'rtt_ms': 1.5})
         self.assertRaises(RuntimeError, standard.parse_iperf_tcp, {'error': 'busy'})
 
+    @LINUX
+    def test_rtt_is_averaged_over_parallel_streams(self):
+        obj = {'end': {**IPERF['end'], 'streams': [{'sender': {'mean_rtt': 1000}}, {'sender': {'mean_rtt': 3000}}]}}
+        self.assertEqual(standard.parse_iperf_tcp(obj)['rtt_ms'], 2.0)
+
+    def test_public_servers_match_server_registry(self):
+        expected = dict(standard.public_name(loc, kind) for loc in standard.PUBLIC_SERVERS for kind in standard.public_kinds(loc))
+        registered = {n: m['method'] for n, m in METRICS.items() if n.startswith('network_public_')}
+        self.assertEqual(registered, expected)
+        self.assertTrue(all(METRICS[n]['ranked'] for n in expected))
+        self.assertFalse(any(METRICS[n]['ranked'] for n in METRICS if n.startswith(('network_tcp_', 'network_udp_'))))
+
+    def test_public_network_retries_only_port_errors(self):
+        replies = [{'error': 'the server is busy running a test. try again later'}, IPERF]
+        with mock.patch.object(standard, 'iperf_json', side_effect=replies) as run, mock.patch.object(standard.time, 'sleep'), \
+                mock.patch.object(standard.shutil, 'which', return_value='/x'), mock.patch.object(standard, 'tool_version', return_value=None):
+            record = standard.public_iperf('nyc', 'tcp_upload')
+        self.assertEqual((record['status'], run.call_count), ('ok', 2))
+        ports = [int(c.args[0][c.args[0].index('-p') + 1]) for c in run.call_args_list]
+        self.assertTrue(len(set(ports)) == 2 and all(5201 <= p <= 5210 for p in ports))
+        with mock.patch.object(standard, 'iperf_json', return_value={'error': 'unable to read from stream socket'}) as run, \
+                mock.patch.object(standard.shutil, 'which', return_value='/x'), mock.patch.object(standard, 'tool_version', return_value=None):
+            record = standard.public_iperf('nyc', 'udp')
+        self.assertEqual((record['status'], run.call_count), ('failed', 1))
+        self.assertIn('-b', run.call_args.args[0])
+
+    def test_public_network_needs_data_consent(self):
+        import benchmark
+        with mock.patch.object(standard, 'public_network') as run, contextlib.redirect_stderr(io.StringIO()):
+            self.assertRaises(SystemExit, benchmark.main, ['--accept-impact', '--public-network'])
+        run.assert_not_called()
+
+    @LINUX
     def test_every_parser_key_is_registered(self):
         for name in standard.FIO_TESTS:
             self.assertEqual(set(standard.parse_fio(FIO, standard.FIO_TESTS[name][0])), set(METRICS[name]['values']), name)

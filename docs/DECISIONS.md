@@ -20,7 +20,7 @@
 | One typed result model (schema 0.3.0) drives validation, publication and ranking; 0.2.0 uploads rejected | The old shape carried untyped fio output and hosts; no server had been deployed | Accepting both shapes |
 | Separate publication id; uniform 404 | Public pages never reveal the id used for management; no existence oracle | |
 | Optional client-generated token for idempotent upload | A lost response neither duplicates nor orphans a result; the unique hash does the work | Idempotency-key table |
-| No composite score; per-metric ranking; network never ranked | Honest comparability | Weighted index (the `scoring_methods` and `leaderboard_snapshots` tables stay unused until one is justified) |
+| No composite score; per-metric ranking; submitter-chosen network endpoints never ranked (public list: see below) | Honest comparability | Weighted index (the `scoring_methods` and `leaderboard_snapshots` tables stay unused until one is justified) |
 | `benchmark_metrics` not populated; queries read published JSONB | Small data, one source of truth | Normalised copy; add with indexes if queries slow down |
 | Measurement logic only in `client/standard.py`; metric names changed (`disk` -> `disk_randread_4k`, ...) | Removed duplicate fio/iperf code that disagreed on sender vs receiver throughput | |
 | iperf3 throughput is receiver side | Bytes that arrived | Sender side |
@@ -34,3 +34,6 @@
 | `cryptography` added | AES-GCM and webhook RSA verification are not in the standard library | Hand-rolled primitives (never) |
 | tinymembench for memory bandwidth and latency, `extended` profile only | Debian main, pinnable, parseable, covers both; it has no options and takes about six minutes | `mbw` (bandwidth only); STREAM (not packaged in Debian main as far as searched; would need compiling) |
 | Thermal readings are the hottest `/sys/class/thermal` zone before and after, private only | No tool needed; usually absent on virtual machines | `lm-sensors` |
+| Opt-in fixed public iperf3 list, ranked per location, with the operator in the method version | Everyone measures the same endpoint, so one location is comparable; replacing a server cannot silently mix groups | Ookla CLI (licence is personal, non-commercial use on a personal computer); M-Lab (publishes client IP addresses); fetching a server list at run time (unreviewed targets) |
+| Separate `--accept-data-use` consent; 8 TCP streams for one 10 s pass; UDP capped at 10 Mbit/s | Transfer is often metered; shared servers must not be flooded | Reusing `--accept-impact`; repeated passes (several times the data); UDP at line rate |
+| UDP only for locations that answered a live test | Three of four listed UDP servers did not | Registering metrics that fail on every run |

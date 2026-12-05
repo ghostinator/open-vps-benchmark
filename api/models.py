@@ -17,7 +17,8 @@ def _m(method, values, public=True, ranked=True):
 
 
 # name -> method version, value keys (with better direction), whether it may be published, and whether it may be ranked.
-# Network results depend on whichever endpoint the submitter chose, so they are never ranked.
+# network_tcp_* / network_udp_* depend on whichever endpoint the submitter chose, so they are never ranked.
+# network_public_* use one fixed server per location (added below) and are ranked per location.
 METRICS = {
     'cpu_sysbench_single': _m('sysbench-cpu-prime20000-v1', {'events_per_second': UP}),
     'cpu_sysbench_multi': _m('sysbench-cpu-prime20000-v1', {'events_per_second': UP}),
@@ -45,6 +46,14 @@ METRICS = {
     'cpu_steal': _m('proc-stat-systemwide-v1', {'fraction': DOWN}),
     'yabs': _m('yabs-system-info-only-v1', {}, False),
 }
+# Mirrors PUBLIC_SERVERS in client/standard.py (a test keeps them in step; the server image has no client code).
+for _location, _operator, _udp in (('nyc', 'leaseweb', False), ('lax', 'clouvider', True), ('ams', 'eranium', False),
+                                   ('sin', 'ovh', False)):
+    _prefix = f'iperf3-public-{_location}-{_operator}'
+    for _direction in ('upload', 'download'):
+        METRICS[f'network_public_{_location}_tcp_{_direction}_ipv4'] = _m(f'{_prefix}-tcp8-v1', _TCP)
+    if _udp:
+        METRICS[f'network_public_{_location}_udp_ipv4'] = _m(f'{_prefix}-udp10m-v1', {'jitter_ms': DOWN, 'loss_percent': DOWN})
 PROFILE_NAMES = ('quick', 'standard', 'extended')
 
 

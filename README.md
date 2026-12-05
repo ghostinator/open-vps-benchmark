@@ -12,11 +12,13 @@ Python 3.9+ and no packages. `openssl`, `sysbench`, `fio`, `iperf3` and (extende
 python3 client/benchmark.py --accept-impact --output result.json
 python3 client/benchmark.py --accept-impact --profile standard --disk-dir /safe/scratch --output disk.json
 python3 client/benchmark.py --accept-impact --network-host your-authorized-iperf-server --network-ipv6 --output net.json
+python3 client/benchmark.py --accept-impact --public-network --accept-data-use --output public.json
 python3 client/manage.py compare result.json disk.json
 ```
 
-Disk tests need an explicitly chosen scratch directory with at least 1 GiB free. Network tests need an endpoint
-you are authorized to use. Add `--provider` and `--region` to label a result. The benchmark never uploads or
+Disk tests need an explicitly chosen scratch directory with at least 1 GiB free. `--network-host` needs an endpoint
+you are authorized to use. `--public-network` tests fixed third-party servers (New York, Los Angeles, Amsterdam,
+Singapore), which see your IP address; it can transfer many gigabytes and its results are ranked per location. Add `--provider` and `--region` to label a result. The benchmark never uploads or
 e-mails. Avoid critical production servers without a maintenance window.
 
 Optional YABS integration needs a separately obtained, inspected local script and its SHA-256

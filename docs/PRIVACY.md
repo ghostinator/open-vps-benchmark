@@ -35,3 +35,9 @@ Sent e-mail also exists in Postal under Postal's own retention.
 
 Published results carry no account, address or hostname, but an unusual hardware combination, exact
 measurements and publication time can still be recognisable.
+
+## Public network tests
+
+Off unless both `--public-network` and `--accept-data-use` are given. The operators of the listed servers see the
+machine's IP address and test traffic under their own policies. The result stores the server name and port, which
+are not published; published values name only the location. No IP address is added to the result.
