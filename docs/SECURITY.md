@@ -33,7 +33,8 @@
 ## Blocking public exposure
 
 1. Brandon's approval to deploy, and separately to enable e-mail.
-2. HTTPS in front of the proxy with real-client-IP configured (deploy/README.md).
+2. HTTPS with real-client-IP: provided by the optional Cloudflare Tunnel profile (Cloudflare terminates TLS and
+   can read traffic); not yet verified on a live tunnel.
 3. Independent security review and a privacy notice review.
 4. Load test on the target host; monitoring and alerting; log retention settings.
 5. Scheduled encrypted off-host backups and a restore drill there.

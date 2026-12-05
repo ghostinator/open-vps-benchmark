@@ -10,7 +10,7 @@ export COMPOSE_PROJECT_NAME=ovbsmoke COMPOSE_ENV_FILES="$tmp/env" ENV_FILE="$tmp
 export API_PORT=${API_PORT:-18000} PROXY_PORT=${PROXY_PORT:-18080}
 openssl rand -hex 24 > "$tmp/db_password"
 printf 'API_DB_PASSWORD=%s\nWORKER_DB_PASSWORD=%s\n' "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > "$tmp/env"
-trap '$COMPOSE --profile proxy --profile email down -v --rmi local >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
+trap '$COMPOSE --profile proxy --profile email --profile tunnel down -v --rmi local >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
 fail() { echo "SMOKE FAIL: $*" >&2; $COMPOSE logs --tail 30 >&2; exit 1; }
 
 $COMPOSE --profile email build -q
@@ -52,8 +52,15 @@ code=0; $COMPOSE --profile email run --rm worker python -m api.worker --once >/d
 [ "$code" = 2 ] || fail "worker should refuse to run while e-mail is disabled (exit $code)"
 echo "ok delete, purge, worker refuses while disabled"
 
-codes=$(for i in $(seq 1 30); do curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' -H "X-Forwarded-For: 10.0.0.$i" -d '{}' "$base/api/v1/submissions"; done | sort | uniq -c | tr '\n' ' ')
-case $codes in *429*) echo "ok write rate limit despite spoofed X-Forwarded-For ($codes)";; *) fail "no 429: $codes";; esac
+codes=$(for i in $(seq 1 30); do curl -s -o /dev/null -w '%{http_code}\n' -X POST -H 'Content-Type: application/json' -H "X-Forwarded-For: 10.0.0.$i" -H "CF-Connecting-IP: 10.1.0.$i" -d '{}' "$base/api/v1/submissions"; done | sort | uniq -c | tr '\n' ' ')
+case $codes in *429*) echo "ok write rate limit despite spoofed address headers ($codes)";; *) fail "no 429: $codes";; esac
+# From the tunnel connector's address, and only there, nginx takes the visitor address from Cloudflare's header.
+docker run --rm --network "${COMPOSE_PROJECT_NAME}_tunnel" --ip 172.30.58.10 "$($COMPOSE images -q api)" python -c "
+import urllib.request
+urllib.request.urlopen(urllib.request.Request('http://proxy:8080/readyz', headers={'CF-Connecting-IP': '203.0.113.9'}))" || fail "tunnel network"
+$COMPOSE logs proxy | grep -q '203\.0\.113\.9 - ' || fail "visitor address from the tunnel was not used"
+$COMPOSE logs proxy | grep -q '10\.1\.0\.' && fail "spoofed CF-Connecting-IP was believed"
+echo "ok visitor address taken from the tunnel connector only"
 head -c 400000 /dev/zero | curl -s -o /dev/null -w '%{http_code}' -H 'Transfer-Encoding: chunked' --data-binary @- "http://127.0.0.1:$API_PORT/api/v1/submissions" | grep -q 413 || fail "body limit"
 echo "ok body limit"
 echo "SMOKE PASSED"

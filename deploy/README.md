@@ -35,15 +35,28 @@ docker compose exec -T db psql --single-transaction -v ON_ERROR_STOP=1 -U benchm
 Then check out the previous release. This drops e-mail rows and suppressions (export suppressions first) and restores the old, unsafe privileges.
 The previous application must then connect as `benchmark`. Restoring a pre-upgrade backup is usually better.
 
-## TLS
+## Publishing through a Cloudflare Tunnel
 
-Terminate HTTPS in a reverse proxy in front of `127.0.0.1:8080` (or add certificates to `nginx.conf`). Then add
-to the `server` block, with the address that proxy connects from, or every visitor shares one rate limit:
+No inbound ports are opened. Cloudflare terminates HTTPS and can therefore see all traffic, including management
+tokens and e-mail addresses in request bodies.
 
-```nginx
-set_real_ip_from 172.30.57.1;
-real_ip_header X-Forwarded-For;
-```
+1. In Cloudflare Zero Trust, create a tunnel (connector type cloudflared). Do **not** run the install command it
+   shows; Compose runs a pinned container. Put the token in `.env` as `TUNNEL_TOKEN=`.
+2. Add a public hostname to the tunnel: your subdomain, service type **HTTP**, URL **`proxy:8080`** (never
+   `api:8000`, which bypasses the limits). Cloudflare creates the DNS record.
+3. Zone settings for that hostname: Always Use HTTPS **on**; Rocket Loader and Email Address Obfuscation **off**
+   (they inject scripts that the Content-Security-Policy blocks).
+4. Set `PUBLIC_BASE_URL=https://YOUR_HOST` in `.env`, then
+   `docker compose --profile tunnel up -d --build` (add `--profile email` for e-mail).
+5. Check from outside: `/readyz` answers, `/docs` is 404, and `docker compose logs proxy` shows real visitor
+   addresses. If Postal webhooks stay undelivered, check Cloudflare security events and skip bot checks for
+   `POST /api/v1/webhooks/postal` only (the application verifies its signature).
+
+Take it offline with `docker compose --profile tunnel stop cloudflared`. The subnet 172.30.58.0/24 must be free;
+`deploy/nginx.conf` trusts the connector's fixed address in it.
+
+For another TLS proxy in front of `127.0.0.1:8080` instead, replace the two `real_ip` lines in `nginx.conf` with
+that proxy's address and `X-Forwarded-For`, or every visitor shares one rate limit.
 
 ## E-mail (after approval)
 

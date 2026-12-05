@@ -229,6 +229,7 @@ class Integration(unittest.TestCase):
     def test_web_and_headers(self):
         page = self.client.get('/')
         self.assertIn("default-src 'self'", page.headers['content-security-policy'])
+        self.assertIn('max-age=', page.headers['strict-transport-security'])
         self.assertEqual(self.client.get('/static/app.js').status_code, 200)
         self.assertEqual(self.client.get('/static/../app.py').status_code, 404)
         self.assertEqual(self.client.get('/redoc').status_code, 404)

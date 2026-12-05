@@ -65,6 +65,7 @@ async def security_headers(request: Request, call_next):
     h['Referrer-Policy'] = 'no-referrer'
     h['X-Frame-Options'] = 'DENY'
     if request.url.path != '/docs':
+        h['Strict-Transport-Security'] = 'max-age=31536000'  # ignored by browsers over plain HTTP
         h['Content-Security-Policy'] = "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
     if request.url.path.startswith(('/api/v1/submissions', '/api/v1/email')):
         h['Cache-Control'] = 'no-store'
