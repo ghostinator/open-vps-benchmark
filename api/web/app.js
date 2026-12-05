@@ -2,7 +2,60 @@
 // Untrusted data is only ever inserted as text nodes. Secrets live in the URL fragment and are never sent in a URL.
 const view = document.getElementById('view');
 const SVG = 'http://www.w3.org/2000/svg';
+const REPO = 'https://github.com/ghostinator/open-vps-benchmark';
+const BRANCH = 'build/secure-platform';
+const DOCS = `${REPO}/blob/${BRANCH}/docs`;
 let generation = 0;
+
+// Plain-language names. Unknown metrics fall back to their registry name.
+const CITIES = { nyc: 'New York', iad: 'Ashburn', lax: 'Los Angeles', ams: 'Amsterdam', sin: 'Singapore' };
+const METRIC_NAMES = {
+  cpu_sysbench_single: 'Prime numbers, one thread', cpu_sysbench_multi: 'Prime numbers, all threads',
+  cpu_openssl_aes256gcm: 'AES-256-GCM encryption', cpu_zlib: 'zlib compression', cpu_python_sha256: 'Python SHA-256 loop',
+  cpu_steal: 'Time taken by the host',
+  memory_sysbench_read: 'Sequential read', memory_sysbench_write: 'Sequential write', memory_tinymembench: 'tinymembench',
+  memory_page_touch: 'Python page touch',
+  disk_randread_4k: 'Random read, 4K', disk_randwrite_4k: 'Random write, 4K', disk_randread_64k: 'Random read, 64K',
+  disk_read_1m: 'Sequential read, 1M', disk_write_1m: 'Sequential write, 1M', disk_randrw_4k: 'Mixed 70% read, 4K',
+  network_tcp_upload_ipv4: 'Own server, upload (IPv4)', network_tcp_download_ipv4: 'Own server, download (IPv4)',
+  network_tcp_upload_ipv6: 'Own server, upload (IPv6)', network_tcp_download_ipv6: 'Own server, download (IPv6)',
+  network_udp_ipv4: 'Own server, UDP quality', network_dns: 'DNS lookup', network_tls: 'TLS handshake',
+  yabs: 'YABS system information',
+};
+const VALUE_NAMES = {
+  events_per_second: 'Events per second', bytes_per_second: 'Throughput', iterations_per_second: 'Iterations per second',
+  mib_per_second: 'Throughput', pages_per_second: 'Pages per second', fraction: 'Share of CPU time',
+  memcpy_bytes_per_second: 'Copy speed', memset_bytes_per_second: 'Fill speed',
+  extra_latency_64m_ns: 'Added latency', extra_latency_64m_dual_ns: 'Added latency, two reads',
+  iops: 'Operations per second', bandwidth_bytes_per_second: 'Throughput',
+  latency_p50_ns: 'Latency, median', latency_p95_ns: 'Latency, 95th percentile', latency_p99_ns: 'Latency, 99th percentile',
+  bits_per_second: 'Speed', retransmits: 'Retransmitted packets', rtt_ms: 'Round-trip time',
+  jitter_ms: 'Jitter', loss_percent: 'Packet loss', resolve_ms: 'Time to resolve', handshake_ms: 'Time to connect',
+};
+const CATEGORIES = [
+  ['cpu', 'CPU', 'cpu_openssl_aes256gcm.bytes_per_second', 'Prime-number maths on one thread and all of them (sysbench), AES-256-GCM encryption (OpenSSL), zlib compression, and the time the host takes away from your server.'],
+  ['memory', 'Memory', 'memory_sysbench_read.mib_per_second', 'Sequential read and write (sysbench). The extended profile adds copy speed and latency (tinymembench).'],
+  ['disk', 'Disk', 'disk_randread_4k.iops', 'Random and sequential fio tests with latency percentiles. They only run in a scratch directory you choose.'],
+  ['network', 'Network', 'network_public_nyc_tcp_download_ipv4.bits_per_second', 'iperf3 against fixed public servers in New York, Los Angeles, Amsterdam and Singapore, with UDP via Ashburn, Los Angeles and Amsterdam. Opt-in, because it uses a lot of data.'],
+];
+
+function metricName(name) {
+  const m = /^network_public_([a-z]+)_(tcp_upload|tcp_download|udp)_ipv4$/.exec(name);
+  if (!m) return METRIC_NAMES[name] || name;
+  return `${CITIES[m[1]] || m[1]}, ${{ tcp_upload: 'upload', tcp_download: 'download', udp: 'UDP quality' }[m[2]]}`;
+}
+// The mixed disk test prefixes each value with its side.
+function valueName(key) {
+  const side = /^(read|write)_(.+)$/.exec(key);
+  return side ? `${{ read: 'Read', write: 'Write' }[side[1]]} ${valueName(side[2]).toLowerCase()}` : VALUE_NAMES[key] || key;
+}
+const category = name => CATEGORIES.find(c => name.startsWith(c[0] + '_'));
+const categoryName = name => category(name)?.[1] || 'Other';
+const testName = full => {
+  const [name, key] = full.split('.');
+  const value = valueName(key);
+  return `${categoryName(name)}: ${metricName(name)} (${value[0].toLowerCase()}${value.slice(1)})`;
+};
 
 function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
@@ -37,19 +90,40 @@ function format(key, value) {
   if (key.endsWith('_ms')) return `${n(value, 3)} ms`;
   if (key === 'mib_per_second') return `${n(value)} MiB/s`;
   if (key.endsWith('fraction')) return `${n(value * 100, 3)} %`;
+  if (key.endsWith('percent')) return `${n(value, 3)} %`;
+  if (key.endsWith('iops')) return `${n(value, 0)} IOPS`;
+  if (key.endsWith('_per_second')) return `${n(value)} ${key.split('_')[0]}/s`;
   return n(value);
 }
 
 const day = text => text.slice(0, 10);
-const table = (heads, rows) => h('div', { class: 'scroll' }, h('table', {},
+const date = text => h('time', { datetime: text }, day(text));
+const table = (heads, rows, attrs = {}) => h('div', { class: 'scroll' }, h('table', attrs,
   h('thead', {}, h('tr', {}, heads.map(x => h('th', { scope: 'col' }, x)))),
   h('tbody', {}, rows.map(r => h('tr', {}, r.map(c => h('td', {}, c)))))));
 const field = (label, control) => h('label', {}, label, control);
 const input = (name, value = '', attrs = {}) => h('input', { name, value, ...attrs });
-const select = (name, options, value) => h('select', { name }, options.map(o => h('option', { value: o, selected: o === value }, o)));
-const server = r => [r.provider || '—', r.region || '—', r.system.cpu_model || r.system.architecture,
-  r.system.vcpu_count ?? '—', r.system.ram_gib != null ? `${r.system.ram_gib} GiB` : '—'];
-const SERVER_HEADS = ['Provider (claimed)', 'Region (claimed)', 'CPU', 'vCPU', 'RAM'];
+const option = (value, selected, text = value) => h('option', { value, selected: value === selected }, text);
+const select = (name, options, value) => h('select', { name }, options.map(o => option(o, value)));
+const metricSelect = (metrics, value) => h('select', { name: 'metric' }, CATEGORIES.map(([id, label]) =>
+  h('optgroup', { label }, metrics.filter(full => full.startsWith(id + '_')).map(full => option(full, value, testName(full))))));
+const who = r => [r.provider || 'Unnamed provider', r.region].filter(Boolean).join(', ');
+const specs = r => [r.system.cpu_model || r.system.architecture,
+  r.system.vcpu_count != null && `${r.system.vcpu_count} vCPU`, r.system.ram_gib != null && `${r.system.ram_gib} GiB RAM`].filter(Boolean).join(', ');
+const server = (r, href) => h('div', {}, h('span', { class: 'who' }, href ? h('a', { href }, who(r)) : who(r)), h('span', { class: 'spec' }, specs(r)));
+const SERVER_HEAD = 'Server (provider and region as claimed)';
+
+function shape(tag, attrs, ...children) {
+  const el = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  el.append(...children);
+  return el;
+}
+// Presentation attributes, not style attributes: the content security policy blocks the latter.
+const bar = share => shape('svg', { class: 'bar', viewBox: '0 0 100 1', preserveAspectRatio: 'none', 'aria-hidden': 'true' },
+  shape('rect', { width: Math.max(1, Math.min(100, share * 100)), height: 1 }));
+const empty = (title, text) => h('div', { class: 'empty' }, h('h2', {}, title), h('p', {}, text),
+  h('p', {}, h('a', { class: 'button', href: '#/' }, 'See how to run it')));
 
 // Runs a button action once, showing success or failure next to it.
 function action(label, run, attrs = {}) {
@@ -65,57 +139,103 @@ function action(label, run, attrs = {}) {
   return h('p', {}, button, status);
 }
 
+function commands(text) {
+  return [h('pre', { class: 'command', tabindex: 0 }, h('code', {}, text)),
+    h('div', { class: 'copy' }, action('Copy commands', async () => { await navigator.clipboard.writeText(text); return 'Copied.'; }, { class: 'quiet' }))];
+}
+
 async function filtered(route, query, title, render) {
   const meta = await api('/api/v1/methodology');
   const metrics = Object.entries(meta.metrics).filter(([, m]) => m.ranked)
     .flatMap(([name, m]) => Object.keys(m.values).map(key => `${name}.${key}`));
-  const state = { metric: query.get('metric') || 'cpu_openssl_aes256gcm.bytes_per_second', profile: query.get('profile') || 'quick',
+  const state = { metric: query.get('metric') || CATEGORIES[0][2], profile: query.get('profile') || 'quick',
     provider: query.get('provider') || '', region: query.get('region') || '' };
-  const form = h('form', { onsubmit: e => {
+  const form = h('form', { class: 'filters', onsubmit: e => {
     e.preventDefault();
     const next = new URLSearchParams([...new FormData(form)].filter(([, v]) => v));
     if (location.hash === `#/${route}?${next}`) navigate(); else location.hash = `#/${route}?${next}`;
   } },
-  field('Metric', select('metric', metrics, state.metric)), field('Profile', select('profile', meta.profiles, state.profile)),
+  field('Test', metricSelect(metrics, state.metric)), field('Profile', select('profile', meta.profiles, state.profile)),
   field('Provider', input('provider', state.provider, { maxlength: 40 })), field('Region', input('region', state.region, { maxlength: 40 })),
   h('button', {}, 'Show'));
   const params = new URLSearchParams(Object.entries(state).filter(([, v]) => v));
   return [h('h1', {}, title), form, ...await render(state, params)];
 }
 
+const recentTable = items => table([SERVER_HEAD, 'Profile', 'Published'],
+  items.map(e => [server(e.result, `#/r/${e.id}`), e.result.profile, date(e.published_at)]));
+
 const pages = {
-  '': (arg, query) => filtered('leaderboard', query, 'Leaderboard', async (state, params) => {
+  async ''() {
+    const origin = location.origin;
+    let latest = null;
+    try { latest = await api('/api/v1/public?limit=5'); } catch { /* The instructions still work; say so below. */ }
+    const run = `git clone --branch ${BRANCH} ${REPO}.git
+cd open-vps-benchmark
+python3 client/benchmark.py --accept-impact --output result.json`;
+    return [
+      h('div', { class: 'hero' }, h('div', { class: 'wrap' },
+        h('h1', {}, 'Open, repeatable benchmarks for virtual servers'),
+        h('p', {}, 'A small Python client measures your server. The result stays on that machine unless you upload it, and stays private unless you publish it.'),
+        commands(run),
+        h('p', { class: 'muted' }, '--accept-impact confirms that you know the run will load the server while it measures.'),
+        h('p', { class: 'actions' }, h('a', { class: 'button', href: '#/leaderboard' }, 'See the rankings'), h('a', { href: '#/methodology' }, 'How tests are run')))),
+      h('div', { class: 'wrap' },
+        h('section', {}, h('h2', {}, 'From your terminal to the rankings'), h('ol', { class: 'steps' },
+          h('li', {}, h('h3', {}, 'Run it'), h('p', {}, 'Use the commands above on the server you want to measure. You need Python 3.9 or newer. openssl, sysbench, fio and iperf3 are used when installed; nothing is installed for you.')),
+          h('li', {}, h('h3', {}, 'Upload privately'), h('p', {}, h('a', { href: '#/submit' }, 'Upload result.json'), ' here, or from the server. You get a private link that is the only way to manage the result.'),
+            commands(`python3 client/manage.py upload result.json \\\n  --server ${origin} \\\n  --credentials ovb.json --consent-upload`)),
+          h('li', {}, h('h3', {}, 'Publish, if you want to'), h('p', {}, 'Publishing adds an anonymised summary to the rankings. An e-mailed report is a separate choice. You can unpublish or delete at any time.')))),
+        h('section', {}, h('h2', {}, 'What gets measured'), h('dl', { class: 'measures' }, CATEGORIES.map(([, label, metric, text]) =>
+          h('div', {}, h('dt', {}, h('a', { href: `#/leaderboard?metric=${metric}` }, label)), h('dd', {}, text)))),
+          h('details', {}, h('summary', {}, 'Commands for disk and network tests'),
+            h('p', {}, 'Disk tests write to the directory you name, which needs at least 1 GiB free. Public network tests can transfer several gigabytes, and those servers see your IP address. Avoid busy production machines.'),
+            commands(`python3 client/benchmark.py --accept-impact --profile standard \\\n  --disk-dir /path/to/scratch --output result.json\n\npython3 client/benchmark.py --accept-impact \\\n  --public-network --accept-data-use --output result.json`))),
+        h('section', {}, h('h2', {}, 'Latest published results'),
+          latest === null ? h('p', { class: 'error' }, 'The latest results could not be loaded. Reload to try again.')
+            : latest.length ? recentTable(latest)
+              : h('div', { class: 'empty' }, h('h3', {}, 'Nothing published yet'), h('p', {}, 'Run the benchmark and publish your result to put the first server on the map.'))))];
+  },
+
+  leaderboard: (arg, query) => filtered('leaderboard', query, 'Rankings', async (state, params) => {
     params.set('limit', '100');
     const data = await api(`/api/v1/leaderboard?${params}`);
     const chosen = new Set();
     const key = state.metric.split('.')[1];
+    const top = Math.max(...data.entries.map(e => e.value)) || 1;
     const rows = data.entries.map(e => [
       h('input', { type: 'checkbox', 'aria-label': `Compare rank ${e.rank}`, onchange: ev => ev.target.checked ? chosen.add(e.id) : chosen.delete(e.id) }),
-      e.rank, h('a', { href: `#/r/${e.id}` }, format(key, e.value)), ...server(e.result), day(e.published_at)]);
+      e.rank, h('div', { class: 'result' }, h('a', { href: `#/r/${e.id}` }, format(key, e.value)), bar(e.value / top)), server(e.result), date(e.published_at)]);
     const exportParams = new URLSearchParams([['profile', state.profile]]);
-    return [h('p', { class: 'muted' }, `Method ${data.method}. ${data.better === 'higher' ? 'Higher' : 'Lower'} is better. Only identical methods${data.profile ? ' and profiles' : ''} are ranked together.`),
+    return [h('p', { class: 'muted' }, `${data.better === 'higher' ? 'Higher' : 'Lower'} is better, and bar length shows the value. Only identical methods${data.profile ? ' and profiles' : ''} are ranked together (method ${data.method}).`),
       state.metric.startsWith('network_public_') && h('p', { class: 'muted' }, 'Measured against one shared public server per location, with all profiles ranked together. Server load and time of day affect results.'),
-      rows.length ? table(['Compare', '#', 'Result', ...SERVER_HEADS, 'Published'], rows) : h('p', {}, 'No published results match yet.'),
-      action('Compare selected', () => {
+      rows.length ? table(['Compare', 'Rank', 'Result', SERVER_HEAD, 'Published'], rows, { class: 'ranking' })
+        : empty('No published results for this test yet', 'Run the benchmark on your server and publish the result to start this ranking. You can also pick another test or profile above.'),
+      rows.length > 1 && action('Compare selected', () => {
         if (chosen.size < 2 || chosen.size > 4) throw new Error('Select two to four results.');
         location.hash = `#/compare/${[...chosen].join(',')}`;
       }),
-      h('p', {}, h('a', { href: `/api/v1/export.csv?${exportParams}` }, 'Download CSV for this profile'))];
+      rows.length > 0 && h('p', {}, h('a', { href: `/api/v1/export.csv?${exportParams}` }, 'Download all results for this profile as CSV'))];
   }),
 
   async recent() {
     const items = await api('/api/v1/public?limit=50');
-    return [h('h1', {}, 'Recent publications'), items.length ? table(['Result', 'Profile', ...SERVER_HEADS, 'Published'],
-      items.map(e => [h('a', { href: `#/r/${e.id}` }, 'View'), e.result.profile, ...server(e.result), day(e.published_at)])) : h('p', {}, 'Nothing published yet.')];
+    return [h('h1', {}, 'Recent publications'), items.length ? recentTable(items)
+      : empty('Nothing published yet', 'Published results appear here, newest first.')];
   },
 
   async r(id) {
     const r = await api(`/api/v1/public/${encodeURIComponent(id)}`);
-    const rows = Object.entries(r.metrics).flatMap(([name, m]) => Object.entries(m.values).map(([key, v]) => [
-      `${name}.${key}`, format(key, v), m.coefficient_of_variation != null ? `${(m.coefficient_of_variation * 100).toFixed(1)} %` : '—', m.method, m.tool_version || '—']));
-    return [h('h1', {}, 'Published result'), table(['Profile', ...SERVER_HEADS], [[r.profile, ...server(r)]]),
-      table(['Metric', 'Median', 'Variation', 'Method', 'Tool'], rows),
-      h('p', {}, h('a', { href: `/api/v1/public/${encodeURIComponent(id)}` }, 'JSON'))];
+    const groups = {};
+    for (const [name, m] of Object.entries(r.metrics)) {
+      (groups[categoryName(name)] ||= []).push([
+        h('div', {}, h('span', { class: 'who' }, metricName(name)), h('span', { class: 'spec' }, m.method), h('span', { class: 'spec' }, m.tool_version || '')),
+        h('ul', { class: 'values' }, Object.entries(m.values).map(([key, v]) => h('li', {}, h('span', {}, valueName(key)), h('strong', {}, format(key, v))))),
+        m.coefficient_of_variation != null ? `${(m.coefficient_of_variation * 100).toFixed(1)} %` : '—']);
+    }
+    return [h('h1', {}, who(r)), h('p', {}, specs(r)), h('p', { class: 'muted' }, `Published result, ${r.profile} profile. Self-reported and unverified.`),
+      ...Object.entries(groups).map(([label, rows]) => h('section', {}, h('h2', {}, label), table(['Test, method and tool', 'Median', 'Variation'], rows, { class: 'detail' }))),
+      h('p', {}, h('a', { href: `/api/v1/public/${encodeURIComponent(id)}` }, 'This result as JSON'))];
   },
 
   async compare(ids) {
@@ -125,7 +245,7 @@ const pages = {
     const rows = keys.map(full => {
       const [name, key] = full.split('.');
       const base = items[0].result.metrics[name];
-      return [full, ...items.map((e, i) => {
+      return [testName(full), ...items.map((e, i) => {
         const m = e.result.metrics[name];
         if (!m || m.values[key] == null) return '—';
         let text = format(key, m.values[key]);
@@ -139,27 +259,22 @@ const pages = {
       })];
     });
     return [h('h1', {}, 'Comparison'), h('p', { class: 'muted' }, 'Percentages are relative to the first column. Network results against a submitter-chosen server are not compared; public-server results are compared per location.'),
-      table(['Metric', ...items.map(e => h('a', { href: `#/r/${e.id}` }, `${e.result.provider || 'Unnamed'} · ${e.result.profile} · ${day(e.published_at)}`))], rows)];
+      table(['Test', ...items.map(e => h('a', { href: `#/r/${e.id}` }, `${who(e.result)} (${e.result.profile}, ${day(e.published_at)})`))], rows)];
   },
 
   history: (arg, query) => filtered('history', query, 'History', async (state, params) => {
     const data = await api(`/api/v1/history?${params}`);
-    if (!data.points.length) return [h('p', {}, 'No published results match yet.')];
+    if (!data.points.length) return [empty('No history for this test yet', 'The weekly chart starts once results are published.')];
     const key = state.metric.split('.')[1];
     const top = Math.max(...data.points.map(p => p.median)) || 1;
     const x = i => data.points.length === 1 ? 400 : 20 + i * 760 / (data.points.length - 1);
     const y = v => 210 - v / top * 180;
-    const shape = (tag, attrs, text) => {
-      const el = document.createElementNS(SVG, tag);
-      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
-      if (text) el.textContent = text;
-      return el;
-    };
-    const chart = shape('svg', { viewBox: '0 0 800 240', role: 'img', 'aria-label': `Weekly median of ${state.metric}; values in the table below` });
+    const chart = shape('svg', { class: 'chart', viewBox: '0 0 800 240', role: 'img', 'aria-label': `Weekly median, ${testName(state.metric)}; values in the table below` });
     chart.append(shape('line', { class: 'axis', x1: 20, x2: 780, y1: 210, y2: 210 }), shape('text', { x: 20, y: 20 }, `max ${format(key, top)}`),
       shape('polyline', { class: 'line', points: data.points.map((p, i) => `${x(i)},${y(p.median)}`).join(' ') }),
-      ...data.points.map((p, i) => shape('circle', { class: 'dot', cx: x(i), cy: y(p.median), r: 3 })),
-      shape('text', { x: 20, y: 232 }, data.points[0].week), shape('text', { x: 780, y: 232, 'text-anchor': 'end' }, data.points.at(-1).week));
+      ...data.points.map((p, i) => shape('circle', { class: 'dot', cx: x(i), cy: y(p.median), r: 4 })),
+      shape('text', { x: 20, y: 232 }, data.points[0].week));
+    if (data.points.length > 1) chart.append(shape('text', { x: 780, y: 232, 'text-anchor': 'end' }, data.points.at(-1).week));
     return [h('p', { class: 'muted' }, `Median per ${data.bucket}. This reflects who published that week, not one machine over time.`), chart,
       table(['Week', 'Results', 'Median', 'Min', 'Max'], data.points.map(p => [p.week, p.count, format(key, p.median), format(key, p.min), format(key, p.max)]))];
   }),
@@ -171,7 +286,7 @@ const pages = {
     // Generated once per page view, so retrying after a lost response is idempotent.
     const token = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     return [h('h1', {}, 'Upload a result privately'),
-      h('p', {}, 'Run the client locally, then choose its JSON file. Uploading does not publish it or send e-mail.'),
+      h('p', {}, 'Run the client on your server, then choose the JSON file it wrote. Uploading does not publish anything or send e-mail. ', h('a', { href: '#/' }, 'How to run the client'), '.'),
       h('form', {}, field('Result file', file), h('label', { class: 'check' }, consent, 'I consent to storing this complete result privately on this server.')),
       action('Upload', async () => {
         if (!consent.checked) throw new Error('Consent is required.');
@@ -191,27 +306,27 @@ const pages = {
     const publishOk = h('input', { type: 'checkbox' });
     const emailOk = h('input', { type: 'checkbox' });
     const recipient = h('input', { type: 'email', maxlength: 254, autocomplete: 'email' });
-    return [h('h1', {}, 'Manage your result'), h('p', {}, `Visibility: ${status.visibility}. Uploaded ${day(status.created_at)}.`),
+    return [h('h1', {}, 'Manage your result'), h('p', {}, `Visibility: ${status.visibility}. Uploaded ${day(status.created_at)}. Keep this page's address private.`),
       status.public_id ? h('p', {}, h('a', { href: `#/r/${status.public_id}` }, 'View the public page')) : null,
-      h('section', {}, h('h2', {}, 'Publication'),
+      h('section', { class: 'panel' }, h('h2', {}, 'Publication'),
         h('label', { class: 'check' }, publishOk, 'I consent to publishing an anonymised summary (measurements, CPU model, vCPU, rounded RAM, claimed provider and region).'),
         action('Publish', async () => {
           if (!publishOk.checked) throw new Error('Consent is required.');
           await api(`${base}/publish`, { method: 'POST', token, body: { publish_consent: true, policy_version: 'v1' } });
           navigate();
         }),
-        action('Unpublish', async () => { await api(`${base}/unpublish`, { method: 'POST', token }); navigate(); })),
-      h('section', {}, h('h2', {}, 'Optional e-mail report'),
+        action('Unpublish', async () => { await api(`${base}/unpublish`, { method: 'POST', token }); navigate(); }, { class: 'quiet' })),
+      h('section', { class: 'panel' }, h('h2', {}, 'Optional e-mail report'),
         field('Recipient address', recipient),
         h('label', { class: 'check' }, emailOk, 'I consent to a confirmation message, and after confirmation one report, being sent to this address.'),
         action('Request e-mail', async () => {
           if (!emailOk.checked) throw new Error('Consent is required.');
           return (await api(`${base}/email`, { method: 'POST', token, body: { recipient: recipient.value, email_consent: true, policy_version: 'v1' } })).note;
         }),
-        action('Withdraw e-mail consent', async () => { await api(`${base}/email/withdraw`, { method: 'POST', token }); }),
+        action('Withdraw e-mail consent', async () => { await api(`${base}/email/withdraw`, { method: 'POST', token }); }, { class: 'quiet' }),
         status.emails.length ? table(['Report requested', 'State'], status.emails.map(e => [day(e.requested_at), e.state])) : null),
-      h('section', {}, h('h2', {}, 'Private data'), h('details', {}, h('summary', {}, 'Show stored result'), h('pre', {}, JSON.stringify(result, null, 2)))),
-      h('section', {}, h('h2', {}, 'Delete'),
+      h('section', { class: 'panel' }, h('h2', {}, 'Private data'), h('details', {}, h('summary', {}, 'Show stored result'), h('pre', { class: 'json', tabindex: 0 }, JSON.stringify(result, null, 2)))),
+      h('section', { class: 'panel danger-zone' }, h('h2', {}, 'Delete'),
         action('Delete permanently', async () => {
           if (!confirm('Delete this result and its publication permanently?')) return 'Cancelled.';
           await api(base, { method: 'DELETE', token });
@@ -220,30 +335,34 @@ const pages = {
   },
 
   // E-mail links require a click, so mail scanners that open links cannot confirm or unsubscribe anyone.
-  verify: token => [h('h1', {}, 'Confirm e-mail report'), action('Yes, send me this report', async () => {
+  verify: token => [h('h1', {}, 'Confirm e-mail report'), h('p', {}, 'Someone asked for a benchmark report to be sent to this address. If that was not you, close this page and nothing more is sent.'), action('Yes, send me this report', async () => {
     await api('/api/v1/email/verify', { method: 'POST', body: { token } });
     return 'Confirmed. The report is queued.';
   })],
-  unsubscribe: token => [h('h1', {}, 'Unsubscribe'), action('Stop all e-mail to this address', async () => {
+  unsubscribe: token => [h('h1', {}, 'Unsubscribe'), h('p', {}, 'This blocks all future e-mail from this service to your address.'), action('Stop all e-mail to this address', async () => {
     await api('/api/v1/email/unsubscribe', { method: 'POST', body: { token } });
     return 'This address will not receive further mail.';
   })],
 
   async methodology() {
     const meta = await api('/api/v1/methodology');
+    const groups = {};
+    for (const [name, m] of Object.entries(meta.metrics)) {
+      (groups[categoryName(name)] ||= []).push([h('div', {}, metricName(name), h('span', { class: 'spec' }, m.method)),
+        Object.entries(m.values).map(([k, v]) => `${valueName(k)} (${v} is better)`).join('; ') || '—', m.public ? 'If you publish' : 'Never', m.ranked ? 'Yes' : 'No']);
+    }
     return [h('h1', {}, 'Methodology'), h('p', {}, meta.scoring.ranking), h('p', {}, 'There is deliberately no composite score. ' + meta.scoring.verification),
-      h('p', {}, 'Exact commands, limitations and comparability rules are in docs/METHODOLOGY.md in the source repository.'),
-      table(['Metric', 'Method version', 'Values (better)', 'Published', 'Ranked'], Object.entries(meta.metrics).map(([name, m]) =>
-        [name, m.method, Object.entries(m.values).map(([k, v]) => `${k} (${v})`).join(', ') || '—', m.public ? 'optional' : 'never', m.ranked ? 'yes' : 'no']))];
+      h('p', {}, h('a', { href: `${DOCS}/METHODOLOGY.md` }, 'Exact commands, limitations and comparability rules'), ' are documented with the source.'),
+      ...Object.entries(groups).map(([label, rows]) => h('section', {}, h('h2', {}, label), table(['Test and method version', 'Measures', 'Published', 'Ranked'], rows)))];
   },
 };
-pages.leaderboard = pages[''];
 
 async function navigate() {
   const current = ++generation;
   const [path, search = ''] = location.hash.replace(/^#\/?/, '').split('?');
   const [name, arg, secret] = path.split('/');
-  view.replaceChildren(h('p', {}, 'Loading…'));
+  for (const link of document.querySelectorAll('nav a')) link.toggleAttribute('aria-current', link.hash === `#/${name}`);
+  view.replaceChildren(h('p', { class: 'wrap' }, 'Loading…'));
   let content;
   try {
     if (!Object.hasOwn(pages, name)) throw new Error('Page not found.');
@@ -252,11 +371,16 @@ async function navigate() {
     content = [h('p', { class: 'error', role: 'alert' }, error.message)];
   }
   if (current === generation) {
-    view.replaceChildren(...content.filter(Boolean));
-    view.focus();
+    content = content.flat().filter(Boolean);
+    // The home page lays out its own full-width bands.
+    view.replaceChildren(...(name === '' ? content : [h('div', { class: 'wrap' }, content)]));
+    const heading = view.querySelector('h1');
+    document.title = name && heading ? `${heading.textContent} | Open VPS Benchmark` : 'Open VPS Benchmark';
+    scrollTo(0, 0);
+    view.focus({ preventScroll: true });
   }
 }
 
-document.getElementById('skip').addEventListener('click', e => { e.preventDefault(); view.focus(); });
+document.getElementById('skip').addEventListener('click', e => { e.preventDefault(); view.focus(); view.scrollIntoView(); });
 addEventListener('hashchange', navigate);
 navigate();

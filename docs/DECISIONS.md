@@ -43,3 +43,7 @@
 | Tunnel token passed as `TUNNEL_TOKEN` from `.env` | Same handling as the other secrets; the image runs as uid 65532, which cannot read a 0600 secrets file owned by the operator | `--token-file` with an extra chown step |
 | Off-machine backups: `age` public-key encryption on the server, then `rclone copy`, 35-day retention | The internet-facing server cannot read its own uploads; rclone covers the chosen storage | `rclone crypt` (decryption secret lives on the server); `rclone sync` (an emptied source would wipe the copies) |
 | `.env` is included in the encrypted off-machine backup | Restores are useless without the e-mail keys | Keeping keys only by hand |
+| Web UI stays static with no build step; one self-hosted OFL font (Archivo 5.3.0, hash in `api/web/fonts/SOURCE.txt`) and same-origin SVG art | The strict content security policy allows nothing from outside; visitors' addresses never go to a font or CDN host | Google Fonts or a CDN (third-party requests, looser policy); a front-end framework |
+| Plain-language test names live in `app.js`, with a test that fails when the registry gains a metric without one | Registry names such as `cpu_openssl_aes256gcm.bytes_per_second` are unreadable | Display names in the API (presentation in the data contract) |
+| Home page shows run instructions that clone `build/secure-platform` | `main` still holds the 0.2.0 starter client, which the server rejects; change `BRANCH` in `app.js` and `index.html` after merging | Pointing at `main` now |
+

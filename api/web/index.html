@@ -4,23 +4,33 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Open, repeatable CPU, memory, disk and network benchmarks for virtual servers. Run locally; publish only if you choose to.">
   <title>Open VPS Benchmark</title>
+  <link rel="icon" href="/static/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/app.js" defer></script>
 </head>
 <body>
   <a class="skip" href="#view" id="skip">Skip to content</a>
-  <header>
-    <strong>Open VPS Benchmark</strong>
+  <header class="wrap">
+    <a class="brand" href="#/"><img src="/static/mark.svg" alt="" width="32" height="32"> Open VPS Benchmark</a>
     <nav aria-label="Main">
-      <a href="#/">Leaderboard</a>
+      <a href="#/leaderboard">Rankings</a>
       <a href="#/recent">Recent</a>
       <a href="#/history">History</a>
       <a href="#/submit">Upload</a>
       <a href="#/methodology">Methodology</a>
     </nav>
   </header>
-  <p class="notice">All results are self-reported and unverified.</p>
-  <main id="view" tabindex="-1"><noscript>This page needs JavaScript. The public data is also available under /api/v1/.</noscript></main>
+  <main id="view" tabindex="-1"><noscript><p class="wrap">This page needs JavaScript. The public data is also available under /api/v1/.</p></noscript></main>
+  <footer>
+    <p>Every result here is self-reported and unverified.</p>
+    <p>
+      <a href="https://github.com/ghostinator/open-vps-benchmark/tree/build/secure-platform">Source code</a>
+      <a href="https://github.com/ghostinator/open-vps-benchmark/blob/build/secure-platform/docs/PRIVACY.md">Privacy</a>
+      <a href="/openapi.json">API description</a>
+    </p>
+  </footer>
 </body>
 </html>

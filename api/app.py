@@ -3,6 +3,7 @@
 The database role used here can only execute the audited functions in db/migrations/002 and read public_results.
 """
 import base64, csv, hashlib, io, json, logging, os, secrets, time, uuid
+import mimetypes
 from pathlib import Path
 from typing import Annotated
 
@@ -22,6 +23,7 @@ from api.models import METRICS, PROFILE_NAMES, Result, public_view
 
 log = logging.getLogger('ovb.api')
 WEB = Path(__file__).parent / 'web'
+mimetypes.add_type('font/woff2', '.woff2')  # not known to every Python base image
 MAX_RESULT_BYTES = 256 * 1024
 MAX_BODY_BYTES = 300 * 1024
 DOCS = os.getenv('ENABLE_DOCS') == '1'

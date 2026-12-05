@@ -231,6 +231,9 @@ class Integration(unittest.TestCase):
         self.assertIn("default-src 'self'", page.headers['content-security-policy'])
         self.assertIn('max-age=', page.headers['strict-transport-security'])
         self.assertEqual(self.client.get('/static/app.js').status_code, 200)
+        self.assertEqual(self.client.get('/static/fonts/archivo-latin.woff2').headers['content-type'], 'font/woff2')
+        for asset in ('mark.svg', 'contours.svg'):
+            self.assertEqual(self.client.get('/static/' + asset).headers['content-type'], 'image/svg+xml')
         self.assertEqual(self.client.get('/static/../app.py').status_code, 404)
         self.assertEqual(self.client.get('/redoc').status_code, 404)
         self.assertEqual(self.client.get('/docs').status_code, 404)

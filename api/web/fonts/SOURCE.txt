@@ -1,0 +1,4 @@
+archivo-latin.woff2 is files/archivo-latin-wdth-normal.woff2 from the npm package
+@fontsource-variable/archivo 5.3.0, fetched via cdn.jsdelivr.net.
+sha256 e3a28eade21a900c7155a247757f4b2834c07bb7ef07ad7efa55cebaac1e8f5e
+Licence: SIL Open Font License 1.1 (OFL.txt).

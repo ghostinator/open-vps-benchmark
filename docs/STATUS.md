@@ -10,7 +10,7 @@ Debian container (real tools). One instance was deployed on 2026-12-05 (Debian 1
 | Upload, private read, publish, unpublish, delete | Working | integration tests, browser walkthrough |
 | Validation and body limits | Working | integration tests |
 | Public API: list, ranking, history, compare, CSV | Working | integration tests. History tested with one week of data only |
-| Web interface | Working, manually checked | Chromium walkthrough of the final code on a fresh database, plus 360 px overflow check. No automated UI tests, no screen-reader audit |
+| Web interface | Working, manually checked | Chromium on a local server with example data and with none: desktop and 360 px, light and dark, keyboard focus, no console CSP errors; upload, publish, e-mail request (disabled there), unpublish, delete. Name coverage is tested; layout is not. No screen-reader audit, one browser engine |
 | `client/manage.py` | Working | end-to-end test against a live server (upload, publish, delete) |
 | Native OpenSSL, zlib, Python tests | Working | real runs |
 | sysbench, tinymembench, fio, iperf3, CPU steal, Linux system info | Working in a Linux/arm64 container | `tests/tools/check.sh` runs the real client and validates its output with the server schema; fio used tmpfs scratch (command check, not a measurement). iperf3 over loopback only |
@@ -19,13 +19,13 @@ Debian container (real tools). One instance was deployed on 2026-12-05 (Debian 1
 | TLS timing | Untested | needs a host with a trusted certificate |
 | YABS adapter | Untested with real YABS | only checksum refusal is tested; system information only |
 | E-mail queue, double opt-in, limits, suppression, purge | Working with a fake sender | integration tests |
-| Postal send API | Accepting | 2026-12-05: one confirmation message accepted from a local instance. Cloudflare in front of Postal rejects Python's default User-Agent (error 1010), so the adapter sends its own |
-| Postal webhooks | **Untested against Postal** | signature tested with a locally generated key; needs a publicly reachable site |
+| Postal send API | Working | 2026-12-05: confirmation message sent from the hosted instance and delivered. Cloudflare in front of Postal rejects Python's default User-Agent (error 1010), so the adapter sends its own. Confirm-then-report not yet exercised live |
+| Postal webhooks | Working for delivery | 2026-12-05 on the hosted instance: signed Postal callbacks returned 200 and moved a confirmation message to `delivered`. Bounce and failure events never seen |
 | Compose stack, proxy limits, backup/restore | Working locally | `scripts/smoke.sh` |
 | Cloudflare Tunnel profile | Working on the hosted instance | Compose smoke test on the host; public readiness, HTTPS redirect, visitor addresses, CLI upload and delete, unsigned webhook rejected, recovery after reboot. Cloudflare injects its own scripts unless disabled; the CSP blocks them |
-| Daily retention and backup timer | Working | run once on the host; dump listed with pg_restore. Same-machine copies only; no restore from them yet |
+| Daily retention and backup timer | Working | run once on the host; dump listed with pg_restore. Off-machine copy script tested against a local folder only |
 | CI workflow | Passing | first GitHub run 2026-12-05 on x86-64: tests, real-tool check and Compose smoke test (run 47540363738). Debian package pins will break at a point release and need updating |
-| TLS, monitoring, load test, off-host backups, privacy notice | Not done | Gate 5 |
+| Monitoring, load test, privacy notice | Not done | Gate 5 |
 | STREAM, Geekbench, YABS benchmarks | Not implemented | |
 | Temperature readings | Parser tested with fake sysfs files | never read from a real sensor |
 | Accounts, composite scoring, independent verification | Not implemented | tables exist, unused |
