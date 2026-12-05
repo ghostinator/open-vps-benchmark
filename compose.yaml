@@ -1,31 +1,79 @@
+name: open-vps-benchmark
+x-hardening: &hardening
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
 services:
   db:
-    image: postgres:17
+    image: postgres:17@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
     restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
     environment:
       POSTGRES_DB: benchmark
-      POSTGRES_USER: benchmark
+      POSTGRES_USER: benchmark   # superuser: migrations and operator tasks only, never the application
       POSTGRES_PASSWORD_FILE: /run/secrets/db_password
     secrets: [db_password]
     volumes: [pgdata:/var/lib/postgresql/data]
+    networks: [backend]          # internal network, no published port
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U benchmark -d benchmark"]
-      interval: 10s
-      retries: 10
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U benchmark -d benchmark"]
+      interval: 5s
+      retries: 20
   api:
+    <<: *hardening
     build: .
-    restart: unless-stopped
     depends_on:
       db: {condition: service_healthy}
     environment:
-      DATABASE_URL: postgresql://benchmark:${DB_PASSWORD:?Set DB_PASSWORD in private .env}@db:5432/benchmark
+      DATABASE_URL: postgresql://ovb_api:${API_DB_PASSWORD:?Set API_DB_PASSWORD in private .env}@db:5432/benchmark
       ENABLE_DOCS: "0"
-    ports: ["127.0.0.1:8000:8000"]
+      FORWARDED_ALLOW_IPS: 172.30.57.10
+      EMAIL_ENABLED: ${EMAIL_ENABLED:-0}
+      EMAIL_ENCRYPTION_KEY: ${EMAIL_ENCRYPTION_KEY:-}
+      EMAIL_INDEX_KEY: ${EMAIL_INDEX_KEY:-}
+      EMAIL_DAILY_CAP: ${EMAIL_DAILY_CAP:-200}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      POSTAL_WEBHOOK_PUBLIC_KEY: ${POSTAL_WEBHOOK_PUBLIC_KEY:-}
+    ports: ["127.0.0.1:${API_PORT:-8000}:8000"]
+    networks: [backend, edge]
+  proxy:
+    profiles: [proxy]
+    image: nginx:1.28-alpine@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236
+    restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
-    read_only: true
-    tmpfs: [/tmp]
+    depends_on: [api]
+    volumes: ["./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro"]
+    ports: ["127.0.0.1:${PROXY_PORT:-8080}:8080"]   # loopback until public launch is approved
+    networks:
+      edge: {ipv4_address: 172.30.57.10}
+  worker:
+    <<: *hardening
+    profiles: [email]            # never starts unless explicitly selected
+    build: .
+    command: ["python", "-m", "api.worker"]
+    depends_on:
+      db: {condition: service_healthy}
+    environment:
+      DATABASE_URL: postgresql://ovb_worker:${WORKER_DB_PASSWORD:?Set WORKER_DB_PASSWORD in private .env}@db:5432/benchmark
+      EMAIL_ENABLED: ${EMAIL_ENABLED:-0}
+      EMAIL_ENCRYPTION_KEY: ${EMAIL_ENCRYPTION_KEY:-}
+      EMAIL_INDEX_KEY: ${EMAIL_INDEX_KEY:-}
+      EMAIL_MIN_INTERVAL_SECONDS: ${EMAIL_MIN_INTERVAL_SECONDS:-5}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      POSTAL_BASE_URL: ${POSTAL_BASE_URL:-https://app.ghosties.email}
+      POSTAL_API_KEY: ${POSTAL_API_KEY:-}
+      POSTAL_FROM: ${POSTAL_FROM:-}
+    networks: [backend, egress]
+networks:
+  backend: {internal: true}
+  edge:
+    ipam:
+      config: [{subnet: 172.30.57.0/24}]
+  egress: {}
 secrets:
   db_password:
-    file: ./secrets/db_password
+    file: ${DB_PASSWORD_FILE:-./secrets/db_password}
 volumes:
   pgdata:

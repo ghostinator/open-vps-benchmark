@@ -5,3 +5,6 @@ __pycache__/
 *.json
 !.example.json
 .pytest_cache/
+backups/
+*.dump
+.smoke.*/

@@ -1,0 +1,7 @@
+# Disposable image that checks the benchmark modules against real, pinned tools.
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+RUN apt-get update && apt-get install -y --no-install-recommends fio=3.39-1 sysbench=1.0.20+ds-7+b1 iperf3=3.18-2+deb13u2 openssl && rm -rf /var/lib/apt/lists/*
+RUN useradd --uid 10001 --create-home bench
+USER 10001
+WORKDIR /home/bench
+COPY --chown=10001 client/ client/

@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 compose=0
 if [ -z "${PSQL:-}" ]; then
   compose=1
-  PSQL="docker compose exec -T db psql -U benchmark -d benchmark"
+  PSQL="${COMPOSE:-docker compose} exec -T db psql -U benchmark -d benchmark"
 fi
 q() { $PSQL -X -q -v ON_ERROR_STOP=1 "$@"; }
 
@@ -28,9 +28,10 @@ for file in db/migrations/*.sql; do
 done
 
 if [ "$compose" = 1 ]; then
-  . ./.env
-  for pair in "ovb_api:${API_DB_PASSWORD:?Set API_DB_PASSWORD in .env}" "ovb_worker:${WORKER_DB_PASSWORD:?Set WORKER_DB_PASSWORD in .env}"; do
-    role=${pair%%:*}; password=${pair#*:}
+  env_file=${ENV_FILE:-.env}
+  for pair in ovb_api:API_DB_PASSWORD ovb_worker:WORKER_DB_PASSWORD; do
+    role=${pair%%:*}
+    password=$(sed -n "s/^${pair#*:}=//p" "$env_file")   # read, never execute, the env file
     case $password in *[!A-Za-z0-9]*|REPLACE*) echo "$role password must be random alphanumeric" >&2; exit 1;; esac
     [ ${#password} -ge 24 ] || { echo "$role password must be at least 24 characters" >&2; exit 1; }
     # Via stdin so the password never appears in a process list.
