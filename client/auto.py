@@ -13,7 +13,7 @@ from api import summary  # noqa: E402
 
 SERVER = 'https://vpsbench.sanluisvalley.industries'
 UNIT = 'open-vps-benchmark'
-HEADLINE = ('sustained_fraction', 'lookups_per_second', 'commits_per_second', 'signatures_rsa2048_per_second',
+HEADLINE = ('sustained_fraction', 'transactions_per_second', 'requests_per_second', 'writes_per_second', 'lookups_per_second', 'commits_per_second', 'signatures_rsa2048_per_second',
             'xz_bytes_per_second', 'events_per_second', 'bytes_per_second', 'mib_per_second', 'bits_per_second', 'iops', 'read_iops', 'write_iops',
             'jitter_ms', 'lost_percent')
 

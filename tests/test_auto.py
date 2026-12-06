@@ -162,6 +162,26 @@ class Auto(unittest.TestCase):
         self.assertIn('install -y --no-install-recommends openssl sysbench fio iperf3', (self.path / 'apt.log').read_text())
         self.assertNotIn('--install-tools', done.stdout)
 
+    def test_server_software_is_installed_only_with_its_own_flag(self):
+        fake = self.path / 'bin2'
+        fake.mkdir()
+        for name, body in (('python3', 'echo "python $*"'), ('openssl', ':'), ('sysbench', ':'), ('fio', ':'), ('iperf3', ':')):
+            (fake / name).write_text(f'#!/bin/sh\n{body}\n')
+            (fake / name).chmod(0o755)
+        os.symlink(subprocess.check_output(['/bin/sh', '-c', 'command -v dirname'], text=True).strip(), fake / 'dirname')
+        run = lambda *a: subprocess.run(['/bin/sh', str(ROOT / 'scripts/benchmark.sh'), *a], env={'PATH': str(fake)},
+                                        capture_output=True, text=True)
+        done = run('--accept-impact', '--install-tools')  # --install-tools alone never installs servers
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn('Installing', done.stdout)
+        done = run('--accept-impact', '--install-servers')  # no apt-get on this PATH: refuses, runs nothing
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('Debian and Ubuntu only', done.stderr)
+        self.assertNotIn('python', done.stdout)
+        script = (ROOT / 'scripts/install-servers.sh').read_text()
+        for guard in ('policy-rc.d', 'create_main_cluster = false', 'systemctl disable --now', 'trap cleanup EXIT'):
+            self.assertIn(guard, script)
+
 
 if __name__ == '__main__':
     unittest.main()

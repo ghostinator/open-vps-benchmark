@@ -4,7 +4,7 @@ Every module returns one metric record: status, method version, median values, r
 value, coefficient of variation, tool version and the exact command (private paths and hosts redacted).
 Changing a command or a parser requires a new method version.
 """
-import http.client, importlib, ipaddress, itertools, json, os, pathlib, random, re, shutil, socket, ssl, statistics, subprocess, sys, tempfile, time
+import contextlib, http.client, importlib, ipaddress, itertools, json, os, pathlib, random, re, shutil, signal, socket, ssl, statistics, subprocess, sys, tempfile, threading, time
 import urllib.request, zlib
 
 # name -> (fio --rw, --bs)
@@ -424,6 +424,272 @@ def sysbench_sustained(seconds, slices, threads):
             'values': {'sustained_fraction': last / first if first else 0.0, 'first_events_per_second': first,
                        'last_events_per_second': last},
             'coefficient_of_variation': statistics.pstdev(rates) / statistics.mean(rates) if statistics.mean(rates) else 0.0}
+
+
+# ---- Real server software on loopback (extended profile) ---------------------------------------
+# nginx, PostgreSQL and Redis are started from a private temporary directory, as the unprivileged user `nobody` when the
+# client runs as root, with no network exposure beyond nginx on 127.0.0.1 serving one static file. They are always stopped.
+
+class _Skip(Exception):
+    """Raised inside a server test to report a skip reason instead of a failure."""
+
+
+def _guard(method, work):
+    try:
+        return work()
+    except _Skip as skip:
+        return skipped(method, skip.args[0])
+    except FAILURES as exc:
+        return {'status': 'failed', 'method': method, 'reason': re.sub(r'\S*\.ovb-srv-\w+', '<scratch>', str(exc))[:300]}
+
+
+def _find(name, *dirs):
+    return shutil.which(name) or shutil.which(name, path=os.pathsep.join(dirs))
+
+
+def _version(cmd):
+    """First line of `<tool> --version` (nginx prints it on stderr), reduced to what the server accepts."""
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
+        return clean(((p.stdout or p.stderr).splitlines() or [''])[0].replace('/', ' '), extra=':') or None
+    except FAILURES:
+        return None
+
+
+def _identity():
+    """Extra Popen arguments, and the account used: the current user, or `nobody` when running as root."""
+    if not hasattr(os, 'geteuid'):
+        raise _Skip('not_supported_here')
+    if os.geteuid() != 0:
+        return {}, None
+    import pwd
+    try:
+        user = pwd.getpwnam('nobody')
+    except KeyError:
+        raise _Skip('no_unprivileged_user') from None
+    return {'user': user.pw_uid, 'group': user.pw_gid, 'extra_groups': []}, user
+
+
+@contextlib.contextmanager
+def _sandbox(parent=None):
+    """A private directory the server account owns (every parent must be reachable by it); removed afterwards."""
+    ids, user = _identity()
+    with tempfile.TemporaryDirectory(dir=parent, prefix='.ovb-srv-') as tmp:
+        path = pathlib.Path(tmp)
+        if not re.fullmatch(r'[A-Za-z0-9/._-]+', str(path)):
+            raise _Skip('unusual_scratch_path')
+        if user:
+            os.chown(path, user.pw_uid, user.pw_gid)
+            if subprocess.run(['test', '-w', str(path)], capture_output=True, check=False, **ids).returncode:
+                raise _Skip('directory_not_reachable_by_nobody')  # e.g. under /root; use /var/tmp
+        yield path, ids
+
+
+def _terminate(*_):
+    raise SystemExit(143)  # lets `finally` stop the servers when the client is killed
+
+
+@contextlib.contextmanager
+def _daemon(cmd, ids, env, log, ready, stop=signal.SIGTERM, wait=30):
+    """Run a server as a direct child, wait until `ready()`, and always stop it (terminate, then kill)."""
+    on_main = threading.current_thread() is threading.main_thread()
+    previous = signal.signal(signal.SIGTERM, _terminate) if on_main else None
+    with open(log, 'wb') as out:
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=out, env=env, **ids)
+    try:
+        deadline = time.monotonic() + wait
+        while not ready():
+            if proc.poll() is not None or time.monotonic() > deadline:
+                tail = pathlib.Path(log).read_text(errors='replace')[-200:].replace('\n', ' ')
+                raise RuntimeError(f'{pathlib.Path(cmd[0]).name} did not start: {tail}')
+            time.sleep(0.1)
+        yield proc
+    finally:
+        if proc.poll() is None:
+            proc.send_signal(stop)
+            try:
+                proc.wait(20)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        if on_main:
+            signal.signal(signal.SIGTERM, previous)
+
+
+def _env(path):
+    return {'PATH': os.environ.get('PATH', ''), 'HOME': str(path), 'TMPDIR': str(path), 'LC_ALL': 'C'}
+
+
+def _port_open(port):
+    try:
+        socket.create_connection(('127.0.0.1', port), 0.5).close()
+        return True
+    except OSError:
+        return False
+
+
+def _socket_open(path):
+    try:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(0.5)
+            s.connect(str(path))
+        return True
+    except OSError:
+        return False
+
+
+WRK_UNITS = {'us': 1e3, 'ms': 1e6, 's': 1e9}
+
+
+def parse_wrk(text):
+    """Requests per second and latency percentiles (nanoseconds). Any socket error or non-2xx answer is a failure."""
+    if re.search(r'Socket errors|Non-2xx', text):
+        raise RuntimeError('wrk reported errors')
+    out = {'requests_per_second': float(re.search(r'Requests/sec:\s*([\d.]+)', text)[1])}
+    for key, percent in (('latency_p50_ns', 50), ('latency_p99_ns', 99)):
+        m = re.search(rf'^\s*{percent}%\s+([\d.]+)(us|ms|s)\s*$', text, re.M)
+        out[key] = float(m[1]) * WRK_UNITS[m[2]]
+    return out
+
+
+def nginx_static(seconds, repeats):
+    """nginx serving a 1 KiB file to wrk over loopback with 64 keep-alive connections: web serving capacity."""
+    method = 'nginx-wrk-static-1k-v1'
+    nginx = _find('nginx', '/usr/sbin', '/usr/local/sbin', '/opt/homebrew/bin', '/usr/local/bin')
+    wrk = shutil.which('wrk')
+    if not nginx or not wrk:
+        return skipped(method, 'nginx_not_installed' if not nginx else 'wrk_not_installed')
+
+    def work():
+        threads = min(os.cpu_count() or 1, 4)
+        with _sandbox() as (tmp, ids):
+            (tmp / 'www').mkdir()
+            (tmp / 'www' / 'index.html').write_text('<html><body>' + 'x' * 1000 + '</body></html>')
+            with socket.socket() as s:
+                s.bind(('127.0.0.1', 0))
+                port = s.getsockname()[1]
+            conf = tmp / 'nginx.conf'
+            conf.write_text(
+                f'daemon off; worker_processes {os.cpu_count() or 1}; pid {tmp}/nginx.pid; error_log {tmp}/error.log;\n'
+                f'events {{ worker_connections 1024; }}\n'
+                f'http {{ access_log off; sendfile on; client_body_temp_path {tmp}/b; proxy_temp_path {tmp}/p;'
+                f' fastcgi_temp_path {tmp}/f; uwsgi_temp_path {tmp}/u; scgi_temp_path {tmp}/s;\n'
+                f'  server {{ listen 127.0.0.1:{port}; root {tmp}/www; }} }}\n')
+            if ids:
+                for child in (tmp / 'www', tmp / 'www' / 'index.html', conf):
+                    os.chown(child, ids['user'], ids['group'])
+            cmd = [wrk, '-t', str(threads), '-c', '64', '-d', f'{max(1, int(seconds))}s', '--latency', f'http://127.0.0.1:{port}/index.html']
+            public = [a.replace(str(port), '<port>') for a in cmd]
+            with _daemon([nginx, '-p', str(tmp), '-c', str(conf)], ids, _env(tmp), tmp / 'nginx.log', lambda: _port_open(port)):
+                return measure(method, repeats, lambda: parse_wrk(execute(cmd, seconds + 60)), 'requests_per_second',
+                               public, _version([nginx, '-v']))
+
+    return _guard(method, work)
+
+
+def _postgres_dir():
+    """The newest PostgreSQL bin directory holding the server programs (Debian keeps them off the PATH)."""
+    found = []
+    for pattern in ('/usr/lib/postgresql/*/bin', '/usr/pgsql-*/bin', '/opt/homebrew/opt/postgresql*/bin', '/usr/local/opt/postgresql*/bin'):
+        found += [p for p in pathlib.Path('/').glob(pattern.lstrip('/')) if (p / 'initdb').exists() and (p / 'postgres').exists()]
+    found.sort(key=lambda p: [int(n) for n in re.findall(r'\d+', str(p))])
+    return found[-1] if found else None
+
+
+def parse_pgbench(text):
+    """tps and average latency, read by label (older versions have no 'failed transactions' line)."""
+    if re.search(r'number of failed transactions:\s*[1-9]', text):
+        raise RuntimeError('pgbench transactions failed')
+    # PostgreSQL 13 and older print two tps lines (including / excluding connection set-up); take the second.
+    out = {'tps': float(re.search(r'^tps = ([\d.]+) \((?:without|excluding)', text, re.M)[1])}
+    m = re.search(r'^latency average = ([\d.]+) ms', text, re.M)
+    if m:
+        out['latency_ms'] = float(m[1])
+    return out
+
+
+PG_SCALE, PG_CLIENTS = 10, 8
+
+
+def postgresql(directory, seconds, repeats):
+    """pgbench against a throwaway PostgreSQL: TPC-B-like read-write transactions (every commit reaches the disk) and
+    single-row selects. Needs --disk-dir."""
+    method = 'pgbench-tpcb-select-scale10-v1'
+    if not directory:
+        return skipped(method, 'disk_opt_in_required')
+    bin_dir = _postgres_dir()
+    pgbench = (bin_dir / 'pgbench') if bin_dir and (bin_dir / 'pgbench').exists() else shutil.which('pgbench')
+    if not bin_dir or not pgbench:
+        return skipped(method, 'postgresql_not_installed')
+    root = scratch_root(directory)
+    if shutil.disk_usage(root).free < 2 * 1073741824:
+        return skipped(method, 'insufficient_free_space')
+
+    def work():
+        jobs = str(min(os.cpu_count() or 1, 4))
+        with _sandbox(root) as (tmp, ids):
+            data = tmp / 'data'
+            quiet = {'capture_output': True, 'text': True, 'timeout': 900, 'check': False, 'env': _env(tmp), **ids}
+            init = subprocess.run([str(bin_dir / 'initdb'), '-D', str(data), '-U', 'bench', '--auth=trust', '-E', 'UTF8',
+                                   '--no-locale', '--no-sync'], **quiet)
+            if init.returncode:
+                raise RuntimeError(f'initdb failed: {init.stderr[-200:]}')
+            server = [str(bin_dir / 'postgres'), '-D', str(data), '-k', str(tmp), '-c', 'listen_addresses=', '-c', 'fsync=on',
+                      '-c', 'synchronous_commit=on', '-c', 'full_page_writes=on', '-c', 'shared_buffers=128MB',
+                      '-c', 'max_wal_size=512MB', '-c', 'max_connections=20']
+
+            def accepting():
+                isready = bin_dir / 'pg_isready'
+                return (subprocess.run([str(isready), '-h', str(tmp), '-U', 'bench'], capture_output=True, check=False, **ids).returncode == 0
+                        if isready.exists() else _socket_open(tmp / '.s.PGSQL.5432'))
+
+            def run(*args, timeout):
+                p = subprocess.run([str(pgbench), '-h', str(tmp), '-U', 'bench', *args, 'postgres'], **{**quiet, 'timeout': timeout})
+                if p.returncode:
+                    raise RuntimeError(f'pgbench failed: {(p.stderr or p.stdout)[-200:]}')
+                return p.stdout
+
+            with _daemon(server, ids, _env(tmp), tmp / 'postgres.log', accepting, signal.SIGINT, 60):
+                run('-i', '-s', str(PG_SCALE), '-q', timeout=900)
+                common = ['-n', '-c', str(PG_CLIENTS), '-j', jobs, '-T', str(max(1, int(seconds)))]
+
+                def once():
+                    rw, select = parse_pgbench(run(*common, timeout=seconds + 120)), parse_pgbench(run('-S', *common, timeout=seconds + 120))
+                    return {'transactions_per_second': rw['tps'], 'selects_per_second': select['tps'],
+                            **({'transaction_latency_ms': rw['latency_ms']} if 'latency_ms' in rw else {})}
+
+                public = ['pgbench', '-h', '<scratch>', '-U', 'bench', *common, 'postgres']
+                return measure(method, repeats, once, 'transactions_per_second', public, _version([str(pgbench), '--version']))
+
+    return _guard(method, work)
+
+
+def parse_redis_csv(text):
+    """redis-benchmark --csv: a header row, then one row per test. Columns are read by name (older versions have fewer)."""
+    rows = [[c.strip('"') for c in line.split(',')] for line in text.splitlines() if line.strip()]
+    header = rows[0]
+    rps = {row[0]: float(row[header.index('rps')]) for row in rows[1:]}
+    return {'writes_per_second': rps['SET'], 'reads_per_second': rps['GET']}
+
+
+def redis(seconds, repeats):
+    """redis-benchmark SET and GET over a unix socket with 50 connections: a cache or session store."""
+    method = 'redis-benchmark-set-get-v1'
+    server, client = shutil.which('redis-server'), shutil.which('redis-benchmark')
+    if not server or not client:
+        return skipped(method, 'redis_not_installed')
+
+    def work():
+        with _sandbox() as (tmp, ids):
+            sock = tmp / 'redis.sock'
+            cmd = [client, '-s', str(sock), '-t', 'set,get', '-n', '200000', '-c', '50', '--csv']
+            run = [server, '--port', '0', '--unixsocket', str(sock), '--unixsocketperm', '700', '--save', '', '--appendonly', 'no',
+                   '--dir', str(tmp), '--daemonize', 'no', '--protected-mode', 'yes']
+            with _daemon(run, ids, _env(tmp), tmp / 'redis.log', lambda: _socket_open(sock)):
+                return measure(method, repeats, lambda: parse_redis_csv(execute(cmd, 300)), 'writes_per_second',
+                               [client, '-s', '<scratch>/redis.sock', *cmd[3:]], _version([server, '--version']))
+
+    return _guard(method, work)
 
 
 # ---- Disk ------------------------------------------------------------------------------------

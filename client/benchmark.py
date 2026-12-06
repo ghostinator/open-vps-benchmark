@@ -8,13 +8,13 @@ import standard
 DISK_QUICK = ('disk_randread_4k', 'disk_randwrite_4k', 'disk_randrw_4k')
 DISK_STANDARD = DISK_QUICK + ('disk_read_1m', 'disk_write_1m')
 PROFILES = {
-    'quick': {'seconds': 2, 'repeats': 3, 'disk_mib': 64, 'memory_mib': 32, 'disk': DISK_QUICK, 'udp': False, 'tinymembench': False, 'sustained': 0, 'workload_repeats': 1},
-    'standard': {'seconds': 5, 'repeats': 3, 'disk_mib': 128, 'memory_mib': 64, 'disk': DISK_STANDARD, 'udp': True, 'tinymembench': False, 'sustained': 6, 'workload_repeats': 3},
-    'extended': {'seconds': 15, 'repeats': 5, 'disk_mib': 256, 'memory_mib': 128, 'disk': DISK_STANDARD + ('disk_randread_64k',), 'udp': True, 'tinymembench': True, 'sustained': 6, 'workload_repeats': 5},
+    'quick': {'seconds': 2, 'repeats': 3, 'disk_mib': 64, 'memory_mib': 32, 'disk': DISK_QUICK, 'udp': False, 'tinymembench': False, 'sustained': 0, 'workload_repeats': 1, 'servers': False},
+    'standard': {'seconds': 5, 'repeats': 3, 'disk_mib': 128, 'memory_mib': 64, 'disk': DISK_STANDARD, 'udp': True, 'tinymembench': False, 'sustained': 6, 'workload_repeats': 3, 'servers': False},
+    'extended': {'seconds': 15, 'repeats': 5, 'disk_mib': 256, 'memory_mib': 128, 'disk': DISK_STANDARD + ('disk_randread_64k',), 'udp': True, 'tinymembench': True, 'sustained': 6, 'workload_repeats': 5, 'servers': True},
 }
 LIMITATIONS = ['Results are self-reported and unverified',
                'cpu_python_sha256, memory_page_touch, workload_web_app and workload_process_spawn are exploratory and not comparable across systems',
-               'Workload tests are small stand-ins written for this project, not the real database, web server or mail software; SQLite commits depend on the scratch directory',
+               'Most workload tests are small stand-ins written for this project; only nginx, PostgreSQL and Redis (extended profile, when installed) are the real software. SQLite commits and PostgreSQL depend on the scratch directory',
                'Memory latency only in the extended profile with tinymembench; neither memory tool is STREAM',
                'Disk tests may affect production I/O and see provider caches',
                'Results from --network-host are not comparable across endpoints; public-server results only within one location and are noisy',
@@ -141,6 +141,9 @@ def collect(a, cfg):
     if cfg['sustained']:
         metrics['cpu_sustained'] = standard.sysbench_sustained(s, cfg['sustained'], os.cpu_count() or 1)
     w = cfg['workload_repeats']  # one pass in quick keeps it quick
+    if cfg['servers']:  # real nginx, PostgreSQL and Redis on loopback, only when installed; see docs/METHODOLOGY.md
+        metrics.update({'workload_nginx_static': standard.nginx_static(s, w), 'workload_postgresql': standard.postgresql(a.disk_dir, s, w),
+                        'workload_redis': standard.redis(s, w)})
     metrics.update({
         'workload_sqlite_queries': standard.sqlite_queries(s, w),
         'workload_sqlite_commits': standard.sqlite_commits(a.disk_dir, s, w),

@@ -18,6 +18,9 @@
 "workload_sqlite_commits": "Database commits to disk (SQLite)",
 "workload_tls_signing": "HTTPS connection set-up (OpenSSL)",
 "workload_compression": "Log and backup compression (xz, bzip2)",
+"workload_nginx_static": "Web server, static page (nginx)",
+"workload_postgresql": "Database server (PostgreSQL)",
+"workload_redis": "Cache server (Redis)",
 "workload_web_app": "Web request handling (Python)",
 "workload_process_spawn": "Starting programs and switching between them",
   "memory_sysbench_read": "Sequential read",
@@ -74,6 +77,11 @@
   "xz_bytes_per_second": "xz compression speed",
   "bzip2_bytes_per_second": "bzip2 compression speed",
   "requests_per_second": "Requests per second",
+  "transactions_per_second": "Read-write transactions per second",
+  "selects_per_second": "Single-row selects per second",
+  "transaction_latency_ms": "Average transaction time",
+  "writes_per_second": "Writes per second",
+  "reads_per_second": "Reads per second",
   "processes_per_second": "Programs started per second",
   "messages_per_second": "Messages between two processes per second"
  }

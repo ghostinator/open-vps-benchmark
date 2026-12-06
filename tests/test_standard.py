@@ -249,6 +249,89 @@ class Workloads(unittest.TestCase):
             os.waitpid(-1, os.WNOHANG)
 
 
+# Real outputs: wrk 4.1.0 on Debian 13; pgbench 16.15 on Ubuntu 24.04; redis-benchmark 7.0 (Ubuntu) and 8.0 (Debian 13).
+WRK = ('Running 3s test @ http://127.0.0.1:18080/index.html\n  2 threads and 64 connections\n  Thread Stats   Avg      Stdev     Max   +/- Stdev\n'
+       '    Latency   264.52us  145.02us   4.59ms   94.31%\n    Req/Sec   123.30k     9.74k  154.00k    75.00%\n  Latency Distribution\n'
+       '     50%  245.00us\n     75%  272.00us\n     90%  314.00us\n     99%  727.00us\n  734340 requests in 3.01s, 745.84MB read\n'
+       'Requests/sec: 243679.70\nTransfer/sec:    247.50MB\n')
+PGBENCH_16 = ('pgbench (16.15 (Ubuntu 16.15-0ubuntu0.24.04.1))\ntransaction type: <builtin: TPC-B (sort of)>\nduration: 2 s\n'
+              'number of transactions actually processed: 8810\nnumber of failed transactions: 0 (0.000%)\nlatency average = 1.819 ms\n'
+              'initial connection time = 4.878 ms\ntps = 4399.138148 (without initial connection time)\n')
+PGBENCH_13 = ('duration: 2 s\nnumber of transactions actually processed: 8810\nlatency average = 1.819 ms\n'
+              'tps = 4300.1 (including connections establishing)\ntps = 4399.1 (excluding connections establishing)\n')
+REDIS_8 = ('"test","rps","avg_latency_ms","min_latency_ms","p50_latency_ms","p95_latency_ms","p99_latency_ms","max_latency_ms"\n'
+           '"SET","298507.47","0.092","0.040","0.079","0.199","0.383","0.799"\n"GET","289855.09","0.095","0.032","0.079","0.199","0.319","0.639"\n')
+REDIS_OLD = '"test","rps"\n"SET","100000.00"\n"GET","120000.50"\n'
+
+
+class Servers(unittest.TestCase):
+    def test_wrk(self):
+        self.assertEqual(standard.parse_wrk(WRK), {'requests_per_second': 243679.70, 'latency_p50_ns': 245000.0, 'latency_p99_ns': 727000.0})
+        self.assertEqual(standard.parse_wrk(WRK.replace('99%  727.00us', '99%    1.50ms'))['latency_p99_ns'], 1.5e6)
+        for bad in ('Socket errors: connect 0, read 5, write 0, timeout 0\n', 'Non-2xx or 3xx responses: 12\n'):
+            self.assertRaises(RuntimeError, standard.parse_wrk, WRK + bad)
+        self.assertRaises(TypeError, standard.parse_wrk, 'garbage')
+
+    def test_pgbench_by_label_across_versions(self):
+        self.assertEqual(standard.parse_pgbench(PGBENCH_16), {'tps': 4399.138148, 'latency_ms': 1.819})
+        self.assertEqual(standard.parse_pgbench(PGBENCH_13)['tps'], 4399.1)
+        self.assertRaises(RuntimeError, standard.parse_pgbench, PGBENCH_16.replace('failed transactions: 0 (0.000%)', 'failed transactions: 3 (0.1%)'))
+
+    def test_redis_csv_by_header_name(self):
+        self.assertEqual(standard.parse_redis_csv(REDIS_8), {'writes_per_second': 298507.47, 'reads_per_second': 289855.09})
+        self.assertEqual(standard.parse_redis_csv(REDIS_OLD), {'writes_per_second': 100000.0, 'reads_per_second': 120000.5})
+
+    def test_parser_keys_are_registered(self):
+        self.assertEqual(set(standard.parse_wrk(WRK)), set(METRICS['workload_nginx_static']['values']))
+        self.assertEqual(set(standard.parse_redis_csv(REDIS_8)), set(METRICS['workload_redis']['values']))
+        self.assertEqual({'transactions_per_second', 'selects_per_second', 'transaction_latency_ms'}, set(METRICS['workload_postgresql']['values']))
+        self.assertTrue(all(METRICS[n]['ranked'] for n in ('workload_nginx_static', 'workload_postgresql', 'workload_redis')))
+
+    def test_missing_software_and_opt_in_are_skips(self):
+        with mock.patch.object(standard, '_find', return_value=None), mock.patch.object(standard.shutil, 'which', return_value=None):
+            self.assertEqual(standard.nginx_static(1, 1)['reason'], 'nginx_not_installed')
+            self.assertEqual(standard.redis(1, 1)['reason'], 'redis_not_installed')
+        self.assertEqual(standard.postgresql(None, 1, 1)['reason'], 'disk_opt_in_required')
+        with mock.patch.object(standard, '_postgres_dir', return_value=None):
+            self.assertEqual(standard.postgresql('/tmp', 1, 1)['reason'], 'postgresql_not_installed')
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(standard.shutil, 'disk_usage', return_value=mock.Mock(free=1)), \
+                mock.patch.object(standard, '_postgres_dir', return_value=pathlib.Path('/usr/bin')), mock.patch.object(standard.shutil, 'which', return_value='/usr/bin/pgbench'):
+            self.assertEqual(standard.postgresql(d, 1, 1)['reason'], 'insufficient_free_space')
+
+    def test_a_directory_nobody_cannot_reach_is_a_skip(self):
+        user = mock.Mock(pw_uid=65534, pw_gid=65534)
+        ids = {'user': 65534, 'group': 65534, 'extra_groups': []}
+        with mock.patch.object(standard, '_identity', return_value=(ids, user)), mock.patch.object(standard.os, 'chown'), \
+                mock.patch.object(standard.subprocess, 'run', return_value=mock.Mock(returncode=1)):
+            with self.assertRaises(standard._Skip) as caught, standard._sandbox():
+                pass
+        self.assertEqual(caught.exception.args[0], 'directory_not_reachable_by_nobody')
+
+    def test_servers_always_stop_and_sigterm_handler_is_restored(self):
+        import signal
+        before = signal.getsignal(signal.SIGTERM)
+        with tempfile.TemporaryDirectory() as d:
+            log = pathlib.Path(d) / 'log'
+            with standard._daemon(['sleep', '60'], {}, {}, log, lambda: True) as proc:
+                self.assertIsNone(proc.poll())
+            self.assertIsNotNone(proc.poll())
+            with self.assertRaises(KeyError), standard._daemon(['sleep', '60'], {}, {}, log, lambda: True) as proc:
+                raise KeyError('boom')
+            self.assertIsNotNone(proc.poll())
+            with self.assertRaises(RuntimeError):  # never ready
+                with standard._daemon(['sleep', '60'], {}, {}, log, lambda: False, wait=0.3) as proc:
+                    pass
+            self.assertIsNotNone(proc.poll())
+            with self.assertRaisesRegex(RuntimeError, 'did not start'):  # exits at once
+                with standard._daemon(['false'], {}, {}, log, lambda: False):
+                    pass
+        self.assertEqual(signal.getsignal(signal.SIGTERM), before)
+
+    def test_failure_reasons_do_not_reveal_the_scratch_path(self):
+        record = standard._guard('m', lambda: (_ for _ in ()).throw(RuntimeError('cannot open /var/tmp/.ovb-srv-ab_c1/data/x')))
+        self.assertEqual((record['status'], record['reason']), ('failed', 'cannot open <scratch>/data/x'))
+
+
 class Privacy(unittest.TestCase):
     def test_public_view_drops_private_fields(self):
         from tests.sample import result

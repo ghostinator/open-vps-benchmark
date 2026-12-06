@@ -15,6 +15,7 @@ six back-to-back all-thread sysbench runs of one sample length each (30 s and 90
 tests below, spending half a sample's seconds on each part, in one pass for `quick`, 3 for `standard` and 5 for
 `extended` (`workload_tls_signing` never more than 3). Added run time: `quick` about 25 s (measured on a Mac), `standard`
 about 2.5 minutes and `extended` about 8 minutes (calculated from the sample lengths, not measured), including `cpu_sustained`.
+The server tests add about 6 minutes more to `extended` (nginx 5 passes, PostgreSQL 10 passes plus loading, Redis 5 passes).
 
 `cpu_python_sha256` always takes 3 samples. Each record stores the median of every value, the samples of the
 primary value, their coefficient of variation (population standard deviation / mean), the tool version and the
@@ -34,6 +35,9 @@ recorded across the whole run, as are the hottest thermal zone before and after 
 | workload_sqlite_commits | sqlite-wal-full-sync-commit-v1 | in a scratch directory under `--disk-dir`: `journal_mode=WAL`, `synchronous=FULL`, `fullfsync=ON` (macOS), then repeatedly `BEGIN IMMEDIATE`, insert a 200-byte row, `COMMIT` | commits/s; commit latency p50, p99 |
 | workload_tls_signing | openssl-speed-tls-handshake-ops-v1 | `openssl speed -mr -elapsed -seconds 1 rsa2048 ecdsap256 ecdhx25519` (single process, at most 3 passes), read from the `+DTP`/`+R` lines | RSA-2048 and ECDSA P-256 signatures/s, X25519 exchanges/s |
 | workload_compression | xz-bzip2-weblog-v1 | Python `lzma.compress` (preset 6) and `bz2.compress` (level 9) of a fixed 1.2 MiB generated web access log (seed 2) | input bytes/s |
+| workload_nginx_static (`extended`) | nginx-wrk-static-1k-v1 | nginx on 127.0.0.1 (random port, `worker_processes` = vCPUs, `sendfile on`, no access log) serving a 1,060-byte HTML file; `wrk -t <min(vCPUs,4)> -c 64 -d S --latency http://127.0.0.1:<port>/index.html` | requests/s; latency p50, p99 |
+| workload_postgresql (`extended`, needs `--disk-dir`) | pgbench-tpcb-select-scale10-v1 | throwaway cluster in the scratch directory, unix socket only: `fsync=on synchronous_commit=on full_page_writes=on shared_buffers=128MB max_wal_size=512MB max_connections=20`; `pgbench -i -s 10`, then `pgbench -n -c 8 -j <min(vCPUs,4)> -T S` (TPC-B-like) and the same with `-S` (select only) | transactions/s; selects/s; average transaction time |
+| workload_redis (`extended`) | redis-benchmark-set-get-v1 | Redis on a unix socket (`--save "" --appendonly no`); `redis-benchmark -t set,get -n 200000 -c 50 --csv` | writes/s; reads/s |
 | workload_web_app (exploratory, private) | python-request-mix-v1 | per request: `json.loads` of a 1 KB body, route match over 5 patterns, e-mail regex, escape and template 20 rows, `json.dumps` | requests/s |
 | workload_process_spawn (exploratory, private) | spawn-true-and-pipe-pingpong-v1 | `subprocess.run(['true'])`; and one byte passed back and forth between two forked processes over pipes | programs/s; messages/s (two per round trip) |
 | memory_sysbench_read / write | sysbench-memory-seq-1m-v1 | `sysbench memory --threads=1 --time=S --memory-block-size=1M --memory-total-size=1024T --memory-oper=read\|write --memory-access-mode=seq run` | MiB/s |
@@ -65,6 +69,14 @@ Python's standard library means no extra package and the same code everywhere.
   meaningless, as with fio. It needs the same 1 GiB of free space as the fio tests.
 * The SQLite and Python versions are stored as each record's tool version; different SQLite builds differ by tens of
   percent.
+* The `extended` profile also starts real nginx, PostgreSQL and Redis if they are installed (`scripts/benchmark.sh
+  --install-servers` adds them on Debian or Ubuntu). Each runs from a private temporary directory, as `nobody` when the
+  client runs as root (and then the directory must be reachable by that user: use `/var/tmp`, not a folder under `/root`),
+  and is always stopped afterwards. Only nginx opens a port, on 127.0.0.1, serving one static file for a few seconds;
+  PostgreSQL and Redis use unix sockets in a directory only that user can enter. PostgreSQL needs `--disk-dir` with 2 GiB
+  free and uses about 160 MB of it plus write-ahead log. It also needs about 1 GiB of memory.
+* The server versions come from the operating system (nginx 1.24 to 1.26, PostgreSQL 16 to 17, Redis 7 to 8 so far)
+  and decide a lot; they are stored with each result and rankings mix them.
 * `workload_web_app` and `workload_process_spawn` depend on the Python interpreter and the operating system image, so
   like `cpu_python_sha256` they stay in your own report and are never published or ranked.
 * `workload_tls_signing` parses OpenSSL 3.0.13 (Ubuntu 24.04), 3.5.10 (Debian 13) and 4.1.1 (macOS, Homebrew). LibreSSL
