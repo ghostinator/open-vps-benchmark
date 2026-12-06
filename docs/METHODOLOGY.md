@@ -73,6 +73,8 @@ Replacing a server changes its operator tag in the method version, so old and ne
 ## Known limitations
 
 * Provider, region, hardware and every number are claims. Nothing detects fabricated or repeated submissions.
+* A machine that publishes on a schedule appears once per run, in rankings and history alike. The client only allows
+  weekly or monthly scheduled publication, which the server does not enforce.
 * The optional network lookup (`--detect-network`) runs on the submitter's machine, so it can be forged too. It names
   who announces the IP address, which need not be the company you buy the server from; a VPN or proxy changes it.
   Source: [RIPEstat](https://stat.ripe.net/), RIPE NCC, under its

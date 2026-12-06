@@ -155,6 +155,7 @@ const pages = {
     const run = `git clone ${REPO}.git
 cd open-vps-benchmark
 python3 client/benchmark.py --accept-impact --output result.json`;
+    const start = `git clone ${REPO}.git\nsh open-vps-benchmark/scripts/benchmark.sh`;
     return [
       h('div', { class: 'hero' }, h('div', { class: 'wrap' },
         h('h1', {}, 'Open, repeatable benchmarks for virtual servers'),
@@ -168,6 +169,19 @@ python3 client/benchmark.py --accept-impact --output result.json`;
           h('li', {}, h('h3', {}, 'Upload privately'), h('p', {}, h('a', { href: '#/submit' }, 'Upload result.json'), ' here, or from the server. You get a private link that is the only way to manage the result.'),
             commands(`python3 client/manage.py upload result.json \\\n  --server ${origin} \\\n  --credentials ovb.json --consent-upload`)),
           h('li', {}, h('h3', {}, 'Publish, if you want to'), h('p', {}, 'Publishing adds an anonymised summary to the rankings. An e-mailed report is a separate choice. You can unpublish or delete at any time.')))),
+        h('section', {}, h('h2', {}, 'One command, including upload and schedule'),
+          h('p', {}, 'For Debian or Ubuntu with git. Nothing leaves your server unless the command says so: each consent flag allows one thing. --install-tools installs the measuring tools with apt. Already cloned? Leave out the first line.'),
+          h('h3', {}, 'Run it and keep the result on the server'),
+          commands(`${start} --accept-impact --install-tools`),
+          h('h3', {}, 'Run it and get the report by e-mail'),
+          h('p', {}, 'Uploads privately. You confirm by the link we send, then the report follows.'),
+          commands(`${start} --accept-impact --install-tools \\\n  --server ${origin} --consent-upload \\\n  --email you@example.com --consent-email`),
+          h('h3', {}, 'Run it, upload and publish'),
+          commands(`${start} --accept-impact --install-tools \\\n  --server ${origin} --consent-upload --consent-publication`),
+          h('h3', {}, 'Repeat every week and message you'),
+          h('p', {}, 'Works with Slack, Discord, Microsoft Teams, Telegram, ntfy, any webhook, or your own mail account. The first command creates a private settings file; fill it in, then run the second.'),
+          commands(`sh open-vps-benchmark/scripts/benchmark.sh --setup-notify\n\nsh open-vps-benchmark/scripts/benchmark.sh --accept-impact \\\n  --server ${origin} --consent-upload \\\n  --notify --schedule weekly`),
+          h('p', {}, 'Scheduling needs systemd. Stop it with --unschedule.')),
         h('section', {}, h('h2', {}, 'What gets measured'), h('dl', { class: 'measures' }, CATEGORIES.map(([, label, metric, text]) =>
           h('div', {}, h('dt', {}, h('a', { href: `#/leaderboard?metric=${metric}` }, label)), h('dd', {}, text)))),
           h('details', {}, h('summary', {}, 'More options: disk, network and your provider'),

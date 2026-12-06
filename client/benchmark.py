@@ -201,7 +201,7 @@ def main(argv=None):
     if output.exists():
         p.error('Output exists; will not overwrite')
     cfg = PROFILES[a.profile]
-    print('Running locally. No data will be uploaded or emailed.', flush=True)
+    print('Benchmarking locally. The benchmark itself uploads and e-mails nothing.', flush=True)
     if a.public_network:
         print(DATA_WARNING, flush=True)
     network = None

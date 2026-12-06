@@ -31,6 +31,16 @@ its public IP address. The result stores only the network (AS) number and operat
 published if you publish, and appear in your e-mailed report. For a hosting company or home ISP this names that
 company; if your organisation runs its own network, it names your organisation.
 
+## Messages and scheduled runs (client side)
+
+`--notify` sends a summary (provider and region, or the machine's host name if neither is set; measurements; the
+public page if published) to the services you list, and their operators can read it. The e-mail channel sends the full
+report through your own mail account. Messages never contain the management token or private link. Webhook addresses,
+tokens and passwords stay in a settings file on your machine that must be readable by you alone.
+
+Scheduled runs keep every result and credentials file in the results folder, and each scheduled upload is a separate
+private submission on the server until you delete it.
+
 ## Deletion and backups
 
 Deletion removes the live rows immediately. Rows survive in backups and PostgreSQL WAL until those expire:

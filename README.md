@@ -27,6 +27,46 @@ e-mails. Avoid critical production servers without a maintenance window.
 Optional YABS integration needs a separately obtained, inspected local script and its SHA-256
 (`--yabs-script`, `--yabs-sha256`); it collects system information only (`-f -i -g -n`). This is not a sandbox.
 
+## One command
+
+For Debian or Ubuntu with `git`. Everything runs locally unless a flag says otherwise; `--install-tools` installs the
+measuring tools from your distribution's packages (leave it out to install nothing). If you cloned already, drop the
+`git clone` part.
+
+```bash
+# Run locally
+git clone https://github.com/ghostinator/open-vps-benchmark.git && sh open-vps-benchmark/scripts/benchmark.sh --accept-impact --install-tools
+
+# Run, upload privately, e-mail yourself the report (you confirm by the link sent to you)
+git clone https://github.com/ghostinator/open-vps-benchmark.git && sh open-vps-benchmark/scripts/benchmark.sh --accept-impact --install-tools \
+  --consent-upload --email you@example.com --consent-email
+
+# Run, upload and publish
+git clone https://github.com/ghostinator/open-vps-benchmark.git && sh open-vps-benchmark/scripts/benchmark.sh --accept-impact --install-tools \
+  --consent-upload --consent-publication
+```
+
+Uploads go to `https://vpsbench.sanluisvalley.industries`; choose another with `--server`. Add `--provider`, `--region`,
+`--disk-dir /var/tmp` (needs 1 GiB free) or any other benchmark option. Results and their private credentials files are
+kept in `~/.local/share/open-vps-benchmark/`.
+
+### Messages and schedules
+
+```bash
+sh scripts/benchmark.sh --setup-notify     # creates ~/.config/open-vps-benchmark/notify.conf (mode 600)
+sh scripts/benchmark.sh --test-notify      # after filling in the channels you want
+sh scripts/benchmark.sh --accept-impact --consent-upload --notify --schedule weekly
+sh scripts/benchmark.sh --unschedule
+```
+
+`--notify` sends a short summary to Slack (also Mattermost or Google Chat), Discord, Microsoft Teams (Workflows),
+Telegram, ntfy, any webhook, and the full report through your own SMTP account. `--schedule daily|weekly|monthly` runs
+once now, then installs a systemd timer with up to 6 hours of random delay; the command, consent flags included, is
+written into the service file. As a non-root user also run `sudo loginctl enable-linger "$USER"`. Scheduled publication
+is weekly or monthly only, and scheduled `--public-network` additionally needs `--accept-recurring-data-use`.
+An e-mailed report from the server needs a confirmation click every time; for hands-off mail use the SMTP settings.
+Repeated disk tests add write wear. Scheduled runs use the code in your clone; `git pull` when you choose to update.
+
 ## Share it (optional, each step needs its own consent)
 
 Upload privately, then publish and/or request an e-mail report, from the web page or `client/manage.py`

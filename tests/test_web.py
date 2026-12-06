@@ -2,7 +2,7 @@
 import json, os, pathlib, re, unittest
 from unittest import mock
 
-from api import mail
+from api import mail, summary
 from api.models import METRICS
 from tests.sample import result
 from tests.test_postal import ENV
@@ -36,7 +36,7 @@ class Names(unittest.TestCase):
             self.assertIn(expected, body)
         for banned in ('cpu_', 'bytes_per_second', 'evil', 'Xeon', 'SECRET', 'iperf.internal', 'RIPEstat'):
             self.assertNotIn(banned, body)
-        self.assertEqual(mail.amount('bytes_per_second', 8750001544.28), '8,750 MB/s')
+        self.assertEqual(summary.amount('bytes_per_second', 8750001544.28), '8,750 MB/s')
 
     def test_submitted_names_in_mail_cannot_become_links(self):
         data = result(provider='visit evil.example.com')

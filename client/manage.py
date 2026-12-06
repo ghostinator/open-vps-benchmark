@@ -87,7 +87,9 @@ def remote(a):
         method, path, body = 'POST', base + '/email', {'recipient': a.recipient, 'email_consent': True, 'policy_version': POLICY}
     else:
         method, path, body = 'POST', base + '/email/withdraw', None
-    print(json.dumps(call(saved['server'], method, path, body, saved['management_token']), indent=2))
+    reply = call(saved['server'], method, path, body, saved['management_token'])
+    print(json.dumps(reply, indent=2))
+    return reply
 
 
 def compare(a):
