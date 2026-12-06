@@ -4,7 +4,7 @@
 Options not listed here go to the benchmark (see client/benchmark.py --help). Everything that leaves the
 machine is off unless its own flag is present, including on scheduled runs.
 """
-import argparse, datetime, fcntl, json, os, pathlib, shutil, socket, subprocess, sys
+import argparse, datetime, fcntl, json, os, pathlib, shutil, socket, stat, subprocess, sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent)]
@@ -38,6 +38,25 @@ def parser():
     return p
 
 
+def editable_by_others(paths):
+    """The first path, or folder above it, that someone other than root could change."""
+    for path in map(pathlib.Path, paths):
+        for chain in (path.absolute(), path.resolve()):
+            for item in (chain, *chain.parents):
+                if os.path.lexists(item):
+                    info = item.lstat()
+                    if info.st_uid != 0 or (not stat.S_ISLNK(info.st_mode) and info.st_mode & 0o022):
+                        return item
+    return None
+
+
+def root_job_paths(a):
+    """Everything a root timer would execute or write through."""
+    code = [HERE, HERE.parent / 'api']
+    return [sys.executable, *code, *(f for folder in code for f in folder.rglob('*')), a.results_dir,
+            *([a.notify_config] if a.notify else [])]
+
+
 def check(p, a, rest):
     """Refuse incomplete consent before spending minutes benchmarking."""
     if any(r == '--output' or r.startswith('--output=') for r in rest):
@@ -51,6 +70,12 @@ def check(p, a, rest):
     if a.schedule:
         if not shutil.which('systemctl'):  # found out now, not after the benchmark
             p.error('--schedule needs a Linux system with systemd')
+        if a.email:
+            p.error('--email cannot be scheduled: every run would send another confirmation message. '
+                    'Use --notify with the SMTP settings instead')
+        if os.geteuid() == 0 and (weak := editable_by_others(root_job_paths(a))):
+            p.error(f'Not scheduling as root: {weak} can be changed by another user, who could then run code as root. '
+                    'Run this as your normal user (without sudo), or use a copy and folders owned only by root')
         if a.consent_publication and a.schedule == 'daily':
             p.error('Daily publication would fill the rankings with one machine: use weekly or monthly')
         if '--public-network' in rest and not a.accept_recurring_data_use:
@@ -139,7 +164,8 @@ def systemd():
 def schedule(a, argv):
     root, folder, control = systemd()
     folder.mkdir(parents=True, exist_ok=True)
-    service, timer = units(a.schedule, argv, os.getcwd())
+    pinned = ['--results-dir', str(a.results_dir.absolute()), '--notify-config', str(a.notify_config.absolute())]
+    service, timer = units(a.schedule, [*argv, *pinned], os.getcwd())
     (folder / f'{UNIT}.service').write_text(service)
     (folder / f'{UNIT}.timer').write_text(timer)
     control('daemon-reload')

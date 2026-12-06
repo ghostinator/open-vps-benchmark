@@ -171,7 +171,7 @@ python3 client/benchmark.py --accept-impact --output result.json`;
           h('li', {}, h('h3', {}, 'Publish, if you want to'), h('p', {}, 'Publishing adds an anonymised summary to the rankings. An e-mailed report is a separate choice. You can unpublish or delete at any time.')))),
         h('section', {}, h('h2', {}, 'One command, including upload and schedule'),
           h('p', {}, 'For Debian or Ubuntu with git. Nothing leaves your server unless the command says so: each consent flag allows one thing. --install-tools installs the measuring tools with apt. Already cloned? Leave out the first line.'),
-          h('h3', {}, 'Run it and keep the result on the server'),
+          h('h3', {}, 'Run it; nothing is uploaded'),
           commands(`${start} --accept-impact --install-tools`),
           h('h3', {}, 'Run it and get the report by e-mail'),
           h('p', {}, 'Uploads privately. You confirm by the link we send, then the report follows.'),

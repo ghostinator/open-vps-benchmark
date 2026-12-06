@@ -64,7 +64,9 @@ Telegram, ntfy, any webhook, and the full report through your own SMTP account. 
 once now, then installs a systemd timer with up to 6 hours of random delay; the command, consent flags included, is
 written into the service file. As a non-root user also run `sudo loginctl enable-linger "$USER"`. Scheduled publication
 is weekly or monthly only, and scheduled `--public-network` additionally needs `--accept-recurring-data-use`.
-An e-mailed report from the server needs a confirmation click every time; for hands-off mail use the SMTP settings.
+`--email` cannot be scheduled, because every server report needs its own confirmation click; for hands-off mail use
+the SMTP settings. Schedule as your normal user: as root it is refused unless the clone, Python and the results folder
+can only be changed by root.
 Repeated disk tests add write wear. Scheduled runs use the code in your clone; `git pull` when you choose to update.
 
 ## Share it (optional, each step needs its own consent)

@@ -122,6 +122,21 @@ class Auto(unittest.TestCase):
             self.go('--schedule', 'weekly', '--consent-upload', fail='submissions')
         self.assertEqual(install.call_count, 1)
 
+    def test_email_is_never_scheduled(self):
+        with mock.patch.object(auto.shutil, 'which', return_value='/usr/bin/systemctl'), self.assertRaises(SystemExit):
+            self.go('--schedule', 'weekly', '--consent-upload', '--email', 'a@example.com', '--consent-email')
+        self.assertEqual(self.calls, [])
+
+    @unittest.skipIf(os.geteuid() == 0, 'needs files owned by an ordinary user')
+    def test_root_timer_refuses_code_or_folders_others_can_change(self):
+        self.assertIsNone(auto.editable_by_others(['/usr/bin/env']))
+        self.assertIsNotNone(auto.editable_by_others([self.path]))
+        with mock.patch.object(auto.shutil, 'which', return_value='/usr/bin/systemctl'), \
+                mock.patch.object(auto.os, 'geteuid', return_value=0), mock.patch.object(auto, 'schedule') as install:
+            with self.assertRaises(SystemExit):
+                self.go('--schedule', 'weekly')
+        install.assert_not_called()
+
     def test_only_one_run_at_a_time(self):
         import fcntl
         with open(self.path / 'run.lock', 'w') as lock:
