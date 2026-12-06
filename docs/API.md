@@ -57,7 +57,8 @@ An owner whose result is held gets 403 when publishing it.
 hash is stored. `GET /api/v1/series` with `Authorization: Bearer <series token>` returns up to the 120 newest results
 that used it (private ones included, no management tokens), oldest first, each with profile, claimed provider and region,
 visibility and the measured values by test and method version. Unknown or missing secrets get 404; responses are `no-store`.
-The web page is `/#/series/<token>`.
+The same secret also works as the bearer token of the management endpoints below, but only for results uploaded with it
+(migration 005); for any other result it is just an unknown token (404). The web page is `/#/series/<token>`, with a Manage link per result.
 
 Operator additions (admin token): `POST /api/v1/admin/submissions/{id}/mine` `{"mine": true}` marks a result as the
 operator's own; `POST .../publish` publishes only such a result (404 for anyone else's, 403 under a hold).

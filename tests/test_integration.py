@@ -288,6 +288,27 @@ class Integration(unittest.TestCase):
         self.assertEqual(self.sql("SELECT count(*) FROM submissions WHERE series_hash = %s", (secret,))[0][0], 0)  # only the hash is stored
         self.assertEqual(self.client.get('/api/v1/series', headers={'Authorization': 'Bearer ' + secret}).headers['cache-control'], 'no-store')
 
+    def test_a_chart_secret_manages_only_the_results_in_its_own_chart(self):
+        secret, other = secrets_token(), secrets_token()
+        ids = {}
+        for label, series in (('mine', secret), ('theirs', other), ('none', None)):
+            reply = self.client.post('/api/v1/submissions', json={'result': result(), 'upload_consent': True, 'policy_version': 'v1',
+                                                                  **({'series_token': series} if series else {})})
+            ids[label] = reply.json()['id']
+        owner = {'Authorization': 'Bearer ' + secret}
+        self.assertEqual(self.client.get(f"/api/v1/submissions/{ids['mine']}/status", headers=owner).status_code, 200)
+        self.assertEqual(self.client.get(f"/api/v1/submissions/{ids['mine']}", headers=owner).json()['provider'], 'ExampleHost')
+        for label in ('theirs', 'none'):  # another chart's result, and one that is in no chart
+            self.assertEqual(self.client.get(f'/api/v1/submissions/{ids[label]}/status', headers=owner).status_code, 404, label)
+            self.assertEqual(self.client.delete(f'/api/v1/submissions/{ids[label]}', headers=owner).status_code, 404, label)
+        body = {'publish_consent': True, 'policy_version': 'v1'}
+        self.assertEqual(self.client.post(f"/api/v1/submissions/{ids['theirs']}/publish", headers=owner, json=body).status_code, 404)
+        self.assertEqual(self.client.post(f"/api/v1/submissions/{ids['mine']}/publish", headers=owner, json=body).status_code, 200)
+        self.assertEqual(self.sql("SELECT count(*) FROM public_results")[0][0], 1)
+        self.assertEqual(self.client.delete(f"/api/v1/submissions/{ids['mine']}", headers=owner).status_code, 200)
+        self.assertEqual(self.sql("SELECT count(*) FROM submissions")[0][0], 2)
+        self.assertEqual(self.sql("SELECT count(*) FROM public_results")[0][0], 0)
+
     def test_old_three_argument_upload_call_still_works_during_a_deploy(self):
         with psycopg.connect(url(self.name, 'ovb_api')) as conn:
             sid = conn.execute("SELECT ovb_create_submission(%s,%s::jsonb,'v1')", (hashlib.sha256(b'old-api').hexdigest(), json.dumps(result()))).fetchone()[0]
@@ -586,16 +607,18 @@ class Migrations(unittest.TestCase):
             migrate(name)
             self.assertEqual(psql(name, '-At', '-c', 'SELECT count(*) FROM benchmark_runs').strip(), '0')
             migrate(name)  # idempotent
+            psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '005_series_manage.down.sql'))
             psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '004_series.down.sql'))
             psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '003_admin.down.sql'))
             self.assertEqual(psql(name, '-At', '-c', "SELECT count(*) FROM pg_proc WHERE proname LIKE 'ovb\\_admin\\_%'").strip(), '0')
-            migrate(name)  # 003 and 004 again, then roll back all three
+            migrate(name)  # 003 to 005 again, then roll back all four
+            psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '005_series_manage.down.sql'))
             psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '004_series.down.sql'))
             psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '003_admin.down.sql'))
             psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '002_security.down.sql'))
             self.assertEqual(psql(name, '-At', '-c', "SELECT count(*) FROM pg_proc WHERE proname LIKE 'ovb\\_%'").strip(), '0')
             migrate(name)
-            self.assertEqual(psql(name, '-At', '-c', 'SELECT count(*) FROM schema_migrations').strip(), '4')
+            self.assertEqual(psql(name, '-At', '-c', 'SELECT count(*) FROM schema_migrations').strip(), '5')
         finally:
             psql('postgres', '-c', f'DROP DATABASE {name} WITH (FORCE)')
 

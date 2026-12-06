@@ -77,7 +77,7 @@ def upload(a):
     if not a.no_link:
         print(f'Manage, publish or delete in your browser (the link is a secret): {saved["server"]}/#/manage/{saved["id"]}/{saved["management_token"]}')
     if a.track_server:
-        print(f'Private chart of this machine over time (the link is a secret): {saved["server"]}/#/series/{series_secret(a.series_file)}')
+        print(f'Private page of this machine over time (the link is a secret and also lets you publish or delete its results): {saved["server"]}/#/series/{series_secret(a.series_file)}')
 
 
 def remote(a):

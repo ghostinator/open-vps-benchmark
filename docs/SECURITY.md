@@ -17,7 +17,9 @@
   prefer an access proxy in front. Admin paths have their own proxy rate limit and `Cache-Control: no-store`.
 * The optional series secret (migration 004) is a capability like the management token: stored as a SHA-256, compared in
   the database, uniform 404, `no-store`. It exposes private results of every upload that used it, so the link must be
-  kept secret; anyone who obtains it can read them but not change or delete anything. The operator may publish only
+  kept secret. Since migration 005 it also stands in for the management token of each result in that series (`capability()` swaps
+  it for the stored hash through `ovb_owner_hash`, which answers only for a result inside that series), so anyone who obtains it can
+  publish, e-mail or delete those results too. It cannot reach results of another series or results with no series. The operator may publish only
   results flagged `operator_owned`, recorded as an operator-owner consent.
 * Strict CSP, no third-party assets, untrusted strings rendered as text only; CSV formula neutralisation.
 * Management and e-mail link tokens live in URL fragments and headers/bodies, never in request URLs.

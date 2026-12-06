@@ -110,7 +110,8 @@ def digest(token):
 
 
 def capability(sid, authorization):
-    """Returns (submission uuid, token hash). The database decides whether they match."""
+    """Returns (submission uuid, token hash). The database decides whether they match.
+    A machine's chart secret (db/migrations/005) also works for the results in that chart: it is swapped for their stored hash."""
     try:
         ident = uuid.UUID(sid)
     except ValueError:
@@ -118,7 +119,8 @@ def capability(sid, authorization):
     token = authorization[7:].strip() if authorization and authorization.startswith('Bearer ') else ''
     if not token:
         raise HTTPException(404, 'Not found')
-    return ident, digest(token)
+    hashed = digest(token)
+    return ident, one('SELECT ovb_owner_hash(%s,%s)', (ident, hashed))[0] or hashed
 
 
 def one(sql, params=()):

@@ -71,7 +71,7 @@ kept in `~/.local/share/open-vps-benchmark/`.
 
 **Chart one machine over time:** add `--track-server` (with `--consent-upload`). The client keeps a random secret in
 `~/.config/open-vps-benchmark/series-token` and sends it with each upload; the server stores only its hash. The run
-prints a private link, `https://…/#/series/<secret>`, that charts any test over time with a test and profile selector.
+prints a private link, `https://…/#/series/<secret>`, that charts any test over time with a test and profile selector and lets you open, publish, add an e-mail report to or delete each run. Keep it secret like a password.
 It shows private results too, so keep the link secret. It is not linked to an address or a person. Without the flag
 nothing is grouped.
 

@@ -492,16 +492,17 @@ python3 client/benchmark.py --accept-impact --output result.json`;
       if (points.length > 1) chart.append(shape('text', { x: 780, y: 232, 'text-anchor': 'end' }, points.at(-1).day));
       const older = rows.length - points.length;
       area.replaceChildren(...[chart, older ? h('p', { class: 'muted' }, `${older} older result${older > 1 ? 's' : ''} used an earlier method version and ${older > 1 ? 'are' : 'is'} left out.`) : null,
-        table(['Date', 'Value', 'Result', 'All tests'], points.map(p => [p.day, format(key, p.v), visibility[p.id] === 'public' ? h('a', { href: `#/r/${p.id}` }, 'Public page') : 'Private',
+        table(['Date', 'Value', 'Result', 'All tests', 'Manage'], points.map(p => [p.day, format(key, p.v), visibility[p.id] === 'public' ? h('a', { href: `#/r/${p.id}` }, 'Public page') : 'Private',
+          h('a', { href: `#/manage/${p.id}/${secret}` }, 'Publish, e-mail or delete'),
           action('Show', async () => { const run = items.find(i => i.id === p.id); detail.replaceChildren(h('h2', {}, `All tests, ${p.day}`), ...resultTables(run.metrics)); detail.scrollIntoView(); }, { class: 'quiet' })]))].filter(Boolean));
     };
     metric.addEventListener('change', draw);
     profile.addEventListener('change', draw);
     draw();
     return [h('h1', {}, 'This machine over time'),
-      h('p', { class: 'muted' }, `${items.length} result${items.length > 1 ? 's' : ''}, private unless you published them. Keep this address secret: anyone with it can see these results.`),
+      h('p', { class: 'muted' }, `${items.length} result${items.length > 1 ? 's' : ''}, private unless you published them. Keep this address secret: anyone with it can see these results, publish them, ask for e-mail reports and delete them.`),
       h('div', { class: 'filters' }, field('Test', metric), field('Profile', profile)), area,
-      h('p', { class: 'muted' }, 'To publish a run, open the management link printed when it was uploaded, or run: python3 client/manage.py publish --credentials FILE --consent-publication'), detail];
+      h('p', { class: 'muted' }, 'To publish a run, add an e-mail report or delete it, use its Manage link above. The management link printed after the upload works too.'), detail];
   },
 
   async methodology() {

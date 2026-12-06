@@ -28,9 +28,9 @@ Purge runs hourly while the e-mail worker runs; otherwise schedule `scripts/purg
 ## Long-term chart (opt-in)
 
 With `--track-server` the client sends a random per-machine secret, and the server keeps only its SHA-256 on each
-uploaded result. Whoever holds the secret link can read those results, private ones included, as a chart. It is not tied
+uploaded result. Whoever holds the secret link can read those results, private ones included, as a chart, and can also publish, e-mail or delete them (migration 005): it works like the management link of every result in the chart. Treat it as a password and do not share it to show a chart off; publish a result instead. It is not tied
 to an e-mail address, a name or an IP address, and deleting a result removes it from the chart. Without the flag nothing
-links two uploads. An e-mail portal is not built; if added it will need its own explicit consent.
+links two uploads. A user who typed no address can add one later from a result's management page, which the chart page links to. An e-mail sign-in portal is not built; if added it will need its own explicit consent.
 
 ## Operator access
 
