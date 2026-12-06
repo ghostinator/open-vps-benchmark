@@ -10,6 +10,7 @@ Debian container (real tools). One instance was deployed on 2026-12-05 (Debian 1
 | Upload, private read, publish, unpublish, delete | Working | integration tests, browser walkthrough |
 | Validation and body limits | Working | integration tests |
 | Public API: list, ranking, history, compare, CSV | Working | integration tests. History tested with one week of data only |
+| Rankings overview (best three per headline test, by kind) | Working locally, then deployed with the next release | Chromium on a local server with example data: all five kinds, drill-in and back. Fetches about 16 small requests per view; not load-tested |
 | Web interface | Working, manually checked | Chromium on a local server with example data and with none: desktop and 360 px, light and dark, keyboard focus, no console CSP errors; upload, publish, e-mail request (disabled there), unpublish, delete. Name coverage is tested; layout is not. No screen-reader audit, one browser engine |
 | Network lookup (`--detect-network`) | Working | mocked tests; one live RIPEstat lookup from a macOS home connection; not run from a VPS. The AS number and name path was shown on pages with example data |
 | Readable e-mailed report | Working | 2026-12-05: delivered from the hosted instance and read by the operator. The provider, region and network lines added afterwards are only unit-tested |

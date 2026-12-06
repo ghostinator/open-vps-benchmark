@@ -87,8 +87,15 @@ const field = (label, control) => h('label', {}, label, control);
 const input = (name, value = '', attrs = {}) => h('input', { name, value, ...attrs });
 const option = (value, selected, text = value) => h('option', { value, selected: value === selected }, text);
 const select = (name, options, value) => h('select', { name }, options.map(o => option(o, value)));
-const metricSelect = (metrics, value) => h('select', { name: 'metric' }, CATEGORIES.map(([id, label]) =>
-  h('optgroup', { label }, metrics.filter(full => full.startsWith(id + '_')).map(full => option(full, value, testName(full))))));
+const metricSelect = (metrics, value, blank) => h('select', { name: 'metric' }, [blank && option('', value, blank), ...CATEGORIES.map(([id, label]) =>
+  h('optgroup', { label }, metrics.filter(full => full.startsWith(id + '_')).map(full => option(full, value, testName(full)))))].filter(Boolean));
+// Headline tests shown on the rankings overview: the best few results for each kind of test, side by side.
+const OVERVIEW = [
+  ['cpu', ['cpu_sysbench_multi.events_per_second', 'cpu_sysbench_single.events_per_second', 'cpu_openssl_aes256gcm.bytes_per_second']],
+  ['memory', ['memory_sysbench_read.mib_per_second', 'memory_sysbench_write.mib_per_second']],
+  ['disk', ['disk_randread_4k.iops', 'disk_randwrite_4k.iops', 'disk_read_1m.bandwidth_bytes_per_second', 'disk_write_1m.bandwidth_bytes_per_second']],
+  ['network', ['network_public_nyc_tcp_download_ipv4.bits_per_second', 'network_public_nyc_tcp_upload_ipv4.bits_per_second', 'network_public_ams_tcp_download_ipv4.bits_per_second']],
+  ['workload', ['workload_sqlite_commits.commits_per_second', 'workload_nginx_static.requests_per_second', 'workload_postgresql.transactions_per_second', 'workload_redis.reads_per_second']]];
 // Every measured test of one result, grouped by category: public pages, the manage page and the series page.
 function resultTables(metrics) {
   const groups = {};
@@ -139,22 +146,22 @@ function commands(text) {
     h('div', { class: 'copy' }, action('Copy commands', async () => { await navigator.clipboard.writeText(text); return 'Copied.'; }, { class: 'quiet' }))];
 }
 
-async function filtered(route, query, title, render) {
+async function filtered(route, query, title, render, overview = false) {
   const meta = await api('/api/v1/methodology');
   const metrics = Object.entries(meta.metrics).filter(([, m]) => m.ranked)
     .flatMap(([name, m]) => Object.keys(m.values).map(key => `${name}.${key}`));
-  const state = { metric: query.get('metric') || CATEGORIES[0][2], profile: query.get('profile') || 'quick',
+  const state = { metric: query.get('metric') ?? (overview ? '' : CATEGORIES[0][2]), profile: query.get('profile') || 'quick',
     provider: query.get('provider') || '', region: query.get('region') || '' };
   const form = h('form', { class: 'filters', onsubmit: e => {
     e.preventDefault();
     const next = new URLSearchParams([...new FormData(form)].filter(([, v]) => v));
     if (location.hash === `#/${route}?${next}`) navigate(); else location.hash = `#/${route}?${next}`;
   } },
-  field('Test', metricSelect(metrics, state.metric)), field('Profile', select('profile', meta.profiles, state.profile)),
+  field('Test', metricSelect(metrics, state.metric, overview && 'Overview: best of each type')), field('Profile', select('profile', meta.profiles, state.profile)),
   field('Provider', input('provider', state.provider, { maxlength: 40 })), field('Region', input('region', state.region, { maxlength: 40 })),
   h('button', {}, 'Show'));
   const params = new URLSearchParams(Object.entries(state).filter(([, v]) => v));
-  return [h('h1', {}, title), form, ...await render(state, params)];
+  return [h('h1', {}, title), form, ...await render(state, params, metrics)];
 }
 
 const recentTable = items => table([SERVER_HEAD, 'Profile', 'Published'],
@@ -241,7 +248,22 @@ python3 client/benchmark.py --accept-impact --output result.json`;
               : h('div', { class: 'empty' }, h('h3', {}, 'Nothing published yet'), h('p', {}, 'Run the benchmark and publish your result to put the first server on the map.'))))];
   },
 
-  leaderboard: (arg, query) => filtered('leaderboard', query, 'Rankings', async (state, params) => {
+  leaderboard: (arg, query) => filtered('leaderboard', query, 'Rankings', async (state, params, ranked) => {
+    if (!state.metric) {
+      params.set('limit', '3');
+      const sections = await Promise.all(OVERVIEW.map(async ([id, tests]) => {
+        const rows = (await Promise.all(tests.filter(full => ranked.includes(full)).map(async full => {
+          const data = await api(`/api/v1/leaderboard?${params}&metric=${encodeURIComponent(full)}`).catch(() => null);
+          if (!data?.entries.length) return null;
+          const key = full.split('.')[1];
+          return [h('a', { href: `#/leaderboard?${new URLSearchParams({ metric: full, profile: state.profile })}` }, testName(full).replace(/^[^:]+: /, '')),
+            h('ul', { class: 'values' }, data.entries.map(e => h('li', {}, h('span', {}, h('a', { href: `#/r/${e.id}` }, `${e.rank}. ${who(e.result)}`)), h('strong', {}, format(key, e.value)))))];
+        }))).filter(Boolean);
+        return h('section', {}, h('h2', {}, CATEGORIES.find(c => c[0] === id)[1]),
+          rows.length ? table(['Test (full ranking)', 'Top results'], rows, { class: 'detail' }) : h('p', { class: 'muted' }, 'No published results for this kind of test and profile yet.'));
+      }));
+      return [h('p', { class: 'muted' }, `The best three published results for the main tests of each kind, in the ${state.profile} profile (network tests rank across profiles). Choose a test above, or a test name below, for its full ranking. Results are self-reported and unverified.`), ...sections];
+    }
     params.set('limit', '100');
     const data = await api(`/api/v1/leaderboard?${params}`);
     const chosen = new Set();
@@ -260,7 +282,7 @@ python3 client/benchmark.py --accept-impact --output result.json`;
         location.hash = `#/compare/${[...chosen].join(',')}`;
       }),
       rows.length > 0 && h('p', {}, h('a', { href: `/api/v1/export.csv?${exportParams}` }, 'Download all results for this profile as CSV'))];
-  }),
+  }, true),
 
   async recent() {
     const items = await api('/api/v1/public?limit=50');
