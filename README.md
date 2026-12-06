@@ -11,13 +11,13 @@ self-reported. [docs/PRIVACY.md](docs/PRIVACY.md) lists exactly what each consen
 
 | | |
 |---|---|
-| [![Home page with the one-line command](docs/screenshots/home.png)](https://vpsbench.sanluisvalley.industries) | [![Rankings for one test, with provider and region filters](docs/screenshots/rankings.png)](https://vpsbench.sanluisvalley.industries/#/leaderboard) |
-| Home page: the command to run | Rankings: one test, one method, one profile |
+| [![Home page with the one-line command](docs/screenshots/home.png)](https://vpsbench.sanluisvalley.industries) | [![Recent publications: server, CPU, network and profile](docs/screenshots/recent.png)](https://vpsbench.sanluisvalley.industries/#/recent) |
+| Home page: the command to run | Recent publications from the live site |
 | [![A full result: CPU, disk, workloads and memory](docs/screenshots/result.png)](https://vpsbench.sanluisvalley.industries/#/recent) | [![One machine over time, with a test selector](docs/screenshots/series.png)](https://vpsbench.sanluisvalley.industries) |
-| A result page: every test with its method and variation | A private chart of one machine over time (`--track-server`) |
+| A published result: every test with its method and variation | A private chart of one machine over time (`--track-server`) |
 
-The screenshots come from a local test server with made-up provider names. The result page is a real extended-profile
-run of a container on a Mac, relabelled as an example.
+The recent list and the result page are the live site's own published results (one is a VM on a Starlink connection).
+The chart is example data from a local test server, because no tracked machine is published on the live site.
 
 ## Run a benchmark (local only)
 
