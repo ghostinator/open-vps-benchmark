@@ -51,7 +51,7 @@ class Integration(unittest.TestCase):
         psql('postgres', '-c', f'DROP DATABASE {cls.name} WITH (FORCE)')
 
     def setUp(self):
-        self.sql('TRUNCATE benchmark_runs, email_suppressions, email_rate_events, audit_events CASCADE')
+        self.sql('TRUNCATE benchmark_runs, email_suppressions, email_rate_events, audit_events, admin_credentials CASCADE')
 
     # helpers -----------------------------------------------------------------------------------
     def sql(self, statement, params=()):
@@ -176,7 +176,8 @@ class Integration(unittest.TestCase):
         denied = {
             'ovb_api': ['SELECT * FROM submissions', 'SELECT * FROM benchmark_runs', 'DELETE FROM publications',
                         'SELECT * FROM email_deliveries', 'SELECT * FROM ovb_claim_email()', 'SELECT ovb_purge()',
-                        "SELECT ovb_auth(gen_random_uuid(),'x')", 'CREATE TABLE x(y int)', 'CREATE TEMP TABLE x(y int)'],
+                        "SELECT ovb_auth(gen_random_uuid(),'x')", 'CREATE TABLE x(y int)', 'CREATE TEMP TABLE x(y int)',
+                        'SELECT * FROM admin_credentials', "SELECT ovb_admin_set_token(repeat('a',64))", "SELECT ovb_admin_check('x')"],
             'ovb_worker': ['SELECT * FROM email_deliveries', "SELECT ovb_delete(gen_random_uuid(),'x')",
                            "SELECT ovb_create_submission('x','{}','v1')", 'SELECT * FROM public_results'],
         }
@@ -187,6 +188,87 @@ class Integration(unittest.TestCase):
         unsafe = self.sql("SELECT proname FROM pg_proc WHERE proname LIKE 'ovb\\_%' AND (NOT prosecdef OR proconfig IS NULL "
                           "OR has_function_privilege('public', oid, 'execute') OR pg_get_userbyid(proowner)<>'ovb_owner')")
         self.assertEqual(unsafe, [])
+
+    # operator administration -------------------------------------------------------------------
+    def admin_login(self, token='operator-secret-token'):
+        self.sql('SELECT ovb_admin_set_token(%s)', (hashlib.sha256(token.encode()).hexdigest(),))
+        return {'Authorization': 'Bearer ' + token}
+
+    def test_admin_is_off_until_a_token_is_stored_and_wrong_tokens_look_like_nothing(self):
+        paths = ['/api/v1/admin/overview', '/api/v1/admin/submissions', '/api/v1/admin/audit', '/api/v1/admin/emails',
+                 f'/api/v1/admin/submissions/{uuid.uuid4()}']
+        sid, _ = self.upload()
+        for token in (None, 'anything', 'operator-secret-token'):
+            for path in paths + [f'/api/v1/admin/submissions/{sid}']:
+                headers = {'Authorization': f'Bearer {token}'} if token else {}
+                self.assertEqual(self.client.get(path, headers=headers).status_code, 404, (token, path))
+        self.assertEqual(self.client.delete(f'/api/v1/admin/submissions/{sid}', headers={'Authorization': 'Bearer operator-secret-token'}).status_code, 404)
+        self.assertEqual(self.count('submissions'), 1)
+        admin = self.admin_login()
+        self.assertEqual(self.client.get('/api/v1/admin/overview', headers={'Authorization': 'Bearer wrong'}).status_code, 404)
+        self.assertEqual(self.client.get('/api/v1/admin/overview', headers=admin).status_code, 200)
+        self.assertNotIn('/api/v1/admin', json.dumps(self.client.get('/openapi.json').json()) if app.openapi_url else '')
+
+    def test_admin_sees_everything_with_filters_and_never_an_address(self):
+        admin = self.admin_login()
+        private, private_auth = self.upload(result(provider='PrivateCo'))
+        shown, shown_auth = self.upload(result(provider='ShownCo'))
+        self.publish(shown, shown_auth)
+        self.client.post(f'/api/v1/submissions/{shown}/email', headers=shown_auth, json={'recipient': 'owner@example.com', 'email_consent': True, 'policy_version': 'v1'})
+        listing = lambda **q: self.client.get('/api/v1/admin/submissions', headers=admin, params=q).json()
+        everything = listing()
+        self.assertEqual((everything['total'], {i['provider'] for i in everything['items']}), (2, {'PrivateCo', 'ShownCo'}))
+        self.assertEqual([i['provider'] for i in listing(state='private')['items']], ['PrivateCo'])
+        self.assertEqual([i['provider'] for i in listing(state='published')['items']], ['ShownCo'])
+        self.assertEqual(listing(q='shown')['total'], 1)
+        self.assertEqual(listing(q='%')['total'], 0)  # a search is text, not a pattern
+        self.assertEqual(len(listing(limit=1)['items']), 1)
+        self.assertEqual(self.client.get('/api/v1/admin/submissions', headers=admin, params={'state': 'bogus'}).status_code, 422)
+        detail = self.client.get(f'/api/v1/admin/submissions/{private}', headers=admin).json()
+        self.assertEqual((detail['result']['provider'], detail['visibility'], detail['held']), ('PrivateCo', 'private', False))
+        self.assertEqual([c['purpose'] for c in detail['consents']], ['upload'])
+        mail_detail = self.client.get(f'/api/v1/admin/submissions/{shown}', headers=admin).text
+        self.assertNotIn('owner@example.com', mail_detail)
+        self.assertNotIn('recipient', self.client.get('/api/v1/admin/emails', headers=admin).text.replace('recipient_', ''))
+        self.assertIn('admin_view', [e['action'] for e in self.client.get('/api/v1/admin/audit', headers=admin).json()])
+        overview = self.client.get('/api/v1/admin/overview', headers=admin).json()
+        self.assertEqual((overview['submissions'], overview['published'], overview['held']), (2, 1, 0))
+
+    def test_takedown_hides_the_result_and_a_hold_stops_the_owner_publishing_again(self):
+        admin = self.admin_login()
+        sid, auth = self.upload()
+        public = self.publish(sid, auth)
+        self.assertEqual(self.client.get(f'/api/v1/public/{public}').status_code, 200)
+        self.assertEqual(self.client.post(f'/api/v1/admin/submissions/{sid}/takedown', headers=admin, json={'hold': False}).status_code, 200)
+        self.assertEqual(self.client.get(f'/api/v1/public/{public}').status_code, 404)
+        self.assertEqual(self.client.get('/api/v1/public').json(), [])
+        self.publish(sid, auth)  # no hold: the owner may publish again
+        self.client.post(f'/api/v1/admin/submissions/{sid}/takedown', headers=admin, json={'hold': True})
+        blocked = self.client.post(f'/api/v1/submissions/{sid}/publish', headers=auth, json={'publish_consent': True, 'policy_version': 'v1'})
+        self.assertEqual(blocked.status_code, 403, blocked.text)
+        self.assertEqual(self.client.get('/api/v1/admin/submissions', headers=admin, params={'state': 'held'}).json()['total'], 1)
+        events = self.client.get(f'/api/v1/admin/submissions/{sid}', headers=admin).json()
+        self.assertIn({'actor': 'operator'}, [c['evidence'] for c in events['consents']])
+        self.assertEqual(self.client.post(f'/api/v1/admin/submissions/{sid}/release', headers=admin).status_code, 200)
+        self.publish(sid, auth)
+        self.assertEqual(self.client.post(f'/api/v1/admin/submissions/{uuid.uuid4()}/takedown', headers=admin, json={}).status_code, 404)
+
+    def test_admin_delete_removes_every_trace_and_is_audited(self):
+        admin = self.admin_login()
+        sid, auth = self.upload()
+        self.publish(sid, auth)
+        self.assertEqual(self.client.delete(f'/api/v1/admin/submissions/{sid}', headers=admin).json(), {'deleted': True})
+        self.assertEqual([self.count(t) for t in ('submissions', 'benchmark_runs', 'publications', 'consents')], [0, 0, 0, 0])
+        self.assertEqual(self.client.get(f'/api/v1/submissions/{sid}', headers=auth).status_code, 404)
+        self.assertEqual(self.client.delete(f'/api/v1/admin/submissions/{sid}', headers=admin).status_code, 404)
+        self.assertIn('admin_delete', [e['action'] for e in self.client.get('/api/v1/admin/audit', headers=admin).json()])
+
+    def test_rotating_the_token_locks_out_the_old_one(self):
+        old = self.admin_login('old-operator-token')
+        self.assertEqual(self.client.get('/api/v1/admin/overview', headers=old).status_code, 200)
+        new = self.admin_login('new-operator-token')
+        self.assertEqual(self.client.get('/api/v1/admin/overview', headers=old).status_code, 404)
+        self.assertEqual(self.client.get('/api/v1/admin/overview', headers=new).status_code, 200)
 
     # public queries ----------------------------------------------------------------------------
     def test_leaderboard_history_compare_export(self):
@@ -454,10 +536,14 @@ class Migrations(unittest.TestCase):
             migrate(name)
             self.assertEqual(psql(name, '-At', '-c', 'SELECT count(*) FROM benchmark_runs').strip(), '0')
             migrate(name)  # idempotent
+            psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '003_admin.down.sql'))
+            self.assertEqual(psql(name, '-At', '-c', "SELECT count(*) FROM pg_proc WHERE proname LIKE 'ovb\\_admin\\_%'").strip(), '0')
+            migrate(name)  # 003 again, then roll back both
+            psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '003_admin.down.sql'))
             psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '002_security.down.sql'))
             self.assertEqual(psql(name, '-At', '-c', "SELECT count(*) FROM pg_proc WHERE proname LIKE 'ovb\\_%'").strip(), '0')
             migrate(name)
-            self.assertEqual(psql(name, '-At', '-c', 'SELECT count(*) FROM schema_migrations').strip(), '2')
+            self.assertEqual(psql(name, '-At', '-c', 'SELECT count(*) FROM schema_migrations').strip(), '3')
         finally:
             psql('postgres', '-c', f'DROP DATABASE {name} WITH (FORCE)')
 

@@ -149,6 +149,22 @@ async function filtered(route, query, title, render) {
 const recentTable = items => table([SERVER_HEAD, 'Profile', 'Published'],
   items.map(e => [server(e.result, `#/r/${e.id}`), e.result.profile, date(e.published_at)]));
 
+// Operator administration (#/admin). The token lives in this tab's session storage only; nothing here links to it.
+function adminSignIn(message) {
+  const input = h('input', { type: 'password', autocomplete: 'off', required: true, spellcheck: 'false' });
+  const out = h('p', { role: 'alert', class: 'error' }, message || '');
+  return [h('h1', {}, 'Administration'),
+    h('p', {}, 'Sign in with the operator token. It is kept in this browser tab only and shown nowhere.'),
+    h('form', { onsubmit: async e => {
+      e.preventDefault();
+      const token = input.value.trim();
+      try { await api('/api/v1/admin/overview', { token }); sessionStorage.setItem('ovb-admin', token); navigate(); }
+      catch { out.textContent = 'That token was not accepted, or administration is not set up on this server.'; }
+    } }, field('Operator token', input), h('button', { type: 'submit' }, 'Sign in'), out)];
+}
+const stamp = text => String(text).slice(0, 16).replace('T', ' ');
+const yesNo = value => value === true ? 'Yes' : value === false ? 'No' : '—';
+
 const pages = {
   async ''() {
     const origin = location.origin;
@@ -351,6 +367,79 @@ python3 client/benchmark.py --accept-impact --output result.json`;
     await api('/api/v1/email/unsubscribe', { method: 'POST', body: { token } });
     return 'This address will not receive further mail.';
   })],
+
+  async admin(sid, query) {
+    const token = sessionStorage.getItem('ovb-admin');
+    if (!token) return adminSignIn();
+    const call = (path, options = {}) => api('/api/v1/admin' + path, { ...options, token });
+    const view = query.get('view') || '';
+    const menu = h('p', { class: 'actions' }, ...[['', 'Overview'], ['submissions', 'All submissions'], ['emails', 'E-mail'], ['activity', 'Activity']]
+      .map(([v, label]) => h('a', { href: v ? `#/admin?view=${v}` : '#/admin', ...((sid ? '' : view) === v && { 'aria-current': 'page' }) }, label)),
+      action('Sign out', () => { sessionStorage.removeItem('ovb-admin'); navigate(); }, { class: 'quiet' }));
+    const link = id => h('a', { href: `#/admin/${id}` }, id.slice(0, 8));
+    try {
+      if (sid) {
+        const d = await call(`/submissions/${encodeURIComponent(sid)}`);
+        const r = d.result, sys = r.system || {};
+        const sure = h('input', { type: 'checkbox' });
+        const done = () => navigate();
+        return [h('h1', {}, 'Submission'), menu,
+          h('p', {}, `Uploaded ${stamp(d.created_at)} UTC. ${d.visibility === 'public' ? 'Published' : 'Private'}${d.held ? ', publishing blocked' : ''}. `,
+            d.public_id ? h('a', { href: `#/r/${d.public_id}` }, 'Public page') : null),
+          h('section', { class: 'panel' }, h('h2', {}, 'Actions'),
+            action('Take down', async () => { await call(`/submissions/${sid}/takedown`, { method: 'POST', body: { hold: false } }); done(); }, { disabled: d.visibility !== 'public' }),
+            action('Take down and block publishing', async () => { await call(`/submissions/${sid}/takedown`, { method: 'POST', body: { hold: true } }); done(); }, { class: 'quiet' }),
+            d.held ? action('Allow publishing again', async () => { await call(`/submissions/${sid}/release`, { method: 'POST' }); done(); }, { class: 'quiet' }) : null,
+            h('label', { class: 'check' }, sure, 'I understand that deleting removes the result for good, including from the owner'),
+            action('Delete permanently', async () => {
+              if (!sure.checked) throw new Error('Tick the box first.');
+              await call(`/submissions/${sid}`, { method: 'DELETE' });
+              location.hash = '#/admin?view=submissions';
+            }, { class: 'danger' })),
+          h('h2', {}, 'Claimed'), h('p', {}, [r.provider, r.region].filter(Boolean).join(', ') || 'No provider or region given'),
+          h('p', {}, [sys.cpu_model, sys.vcpu_count && `${sys.vcpu_count} vCPU`, r.profile && `${r.profile} profile`].filter(Boolean).join(', ')),
+          h('h2', {}, 'Consents'),
+          table(['When (UTC)', 'Purpose', 'Decision', 'Policy', 'By'], d.consents.map(c => [stamp(c.at), c.purpose, c.decision ? 'Granted' : 'Withdrawn', c.policy_version, c.evidence.actor || 'owner'])),
+          h('h2', {}, 'E-mail'), d.emails.length ? table(['Kind', 'State', 'Attempts', 'Created (UTC)'], d.emails.map(e => [e.kind, e.state, String(e.attempts), stamp(e.created_at)])) : h('p', {}, 'None requested.'),
+          h('h2', {}, 'Activity'), table(['When (UTC)', 'Action'], d.events.map(e => [stamp(e.at), e.action])),
+          h('h2', {}, 'Complete stored result'), h('pre', { class: 'command', tabindex: 0 }, h('code', {}, JSON.stringify(r, null, 2)))];
+      }
+      if (view === 'submissions') {
+        const state = query.get('state') || 'all', q = query.get('q') || '', page = Math.max(0, Number(query.get('page')) || 0), size = 25;
+        const list = await call(`/submissions?state=${encodeURIComponent(state)}&q=${encodeURIComponent(q)}&limit=${size}&offset=${page * size}`);
+        const picker = h('select', { name: 'state' }, ...[['all', 'All'], ['published', 'Published'], ['private', 'Private'], ['held', 'Publishing blocked']]
+          .map(([v, label]) => h('option', { value: v, selected: v === state }, label)));
+        const search = h('input', { type: 'search', maxlength: 80, value: q, placeholder: 'Provider, region or CPU' });
+        const go = n => `#/admin?view=submissions&state=${encodeURIComponent(picker.value)}&q=${encodeURIComponent(search.value)}&page=${n}`;
+        return [h('h1', {}, 'All submissions'), menu,
+          h('form', { class: 'filters', onsubmit: e => { e.preventDefault(); location.hash = go(0); } }, field('Show', picker), field('Search', search), h('button', { type: 'submit' }, 'Show')),
+          h('p', {}, `${list.total} found. Private results are visible here to you as the operator.`),
+          list.items.length ? table(['Uploaded (UTC)', 'Provider and region as claimed', 'Server', 'Profile', 'Tests', 'State', 'Publish consent', 'Report e-mail', ''],
+            list.items.map(i => [stamp(i.created_at), [i.provider, i.region].filter(Boolean).join(', ') || '—', [i.cpu_model, i.vcpu_count && `${i.vcpu_count} vCPU`].filter(Boolean).join(', ') || '—',
+              i.profile || '—', String(i.measurements), i.held ? 'Blocked' : i.visibility === 'public' ? 'Published' : 'Private', yesNo(i.publication_consent),
+              i.report_emails.length ? i.report_emails.join(', ') : '—', link(i.id)])) : h('p', {}, 'Nothing matches.'),
+          h('p', { class: 'actions' }, page > 0 ? h('a', { href: go(page - 1) }, 'Newer') : null, (page + 1) * size < list.total ? h('a', { href: go(page + 1) }, 'Older') : null)];
+      }
+      if (view === 'emails') {
+        const rows = await call('/emails?limit=200');
+        return [h('h1', {}, 'E-mail'), menu, h('p', {}, 'Delivery states only. Addresses are never shown, even to you.'),
+          rows.length ? table(['Created (UTC)', 'Kind', 'State', 'Attempts', 'Submission'], rows.map(e => [stamp(e.created_at), e.kind, e.state, String(e.attempts), link(e.submission_id)])) : h('p', {}, 'No e-mail yet.')];
+      }
+      if (view === 'activity') {
+        const rows = await call('/audit?limit=200');
+        return [h('h1', {}, 'Activity'), menu, h('p', {}, 'Uploads, publications, deletions and every administrative action, kept for 365 days.'),
+          table(['When (UTC)', 'Action', 'Submission'], rows.map(e => [stamp(e.at), e.action, e.subject_id ? link(e.subject_id) : '—']))];
+      }
+      const o = await call('/overview');
+      return [h('h1', {}, 'Administration'), menu,
+        table(['', 'Count'], [['Submissions', o.submissions], ['Published', o.published], ['Publishing blocked', o.held], ['Uploaded in the last 24 hours', o.uploaded_24h],
+          ['Suppressed e-mail recipients', o.suppressed_recipients], ...Object.entries(o.email).map(([k, v]) => [`E-mail ${k.replaceAll('_', ' ')}`, v])].map(([a, b]) => [a, String(b)])),
+        h('p', {}, h('a', { href: '#/admin?view=submissions' }, 'See every submission'), '.')];
+    } catch (error) {
+      if (!sid && error.message === 'Not found') { sessionStorage.removeItem('ovb-admin'); return adminSignIn('That token was not accepted.'); }
+      throw error;
+    }
+  },
 
   async methodology() {
     const meta = await api('/api/v1/methodology');

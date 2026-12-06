@@ -39,6 +39,18 @@ A missing submission, a wrong token and a missing header all return the same `40
 | GET `/api/v1/methodology` | Metric registry and ranking rules |
 | GET `/healthz`, `/readyz` | |
 
+## Operator administration (not in the OpenAPI description)
+
+`Authorization: Bearer <admin token>` on every request; 404 when no token is stored or the token is wrong. Set up with
+`scripts/set-admin-token.sh`. Responses are `no-store`.
+
+* `GET /api/v1/admin/overview`, `GET /api/v1/admin/submissions?state=all|published|private|held&q=&limit=&offset=`
+* `GET /api/v1/admin/submissions/{id}`: complete result, consents, delivery states (never addresses), events
+* `POST /api/v1/admin/submissions/{id}/takedown` `{"hold": true}`, `POST .../release`, `DELETE /api/v1/admin/submissions/{id}`
+* `GET /api/v1/admin/audit?limit=`, `GET /api/v1/admin/emails?limit=`
+
+An owner whose result is held gets 403 when publishing it.
+
 ## Command line
 
 ```bash

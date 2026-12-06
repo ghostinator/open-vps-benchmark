@@ -80,7 +80,8 @@ Upload privately, then publish and/or request an e-mail report, from the web pag
 ## Run the server
 
 [deploy/README.md](deploy/README.md) covers Compose, upgrades, rollback, TLS, Postal and backups. E-mail is
-disabled by default and the worker does not start unless the `email` profile is selected.
+disabled by default and the worker does not start unless the `email` profile is selected. The operator
+administration page (`/#/admin`) is off until `scripts/set-admin-token.sh` stores a token hash.
 
 ## Documentation
 

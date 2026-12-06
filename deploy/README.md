@@ -133,7 +133,21 @@ so normally the user simply requests again).
   `docker compose exec -T db pg_restore -U benchmark -d benchmark --exit-on-error < backup.dump`, then
   `REVOKE TEMPORARY ON DATABASE benchmark FROM PUBLIC;` (database privileges are not in the dump) and
   `./scripts/init-db.sh` to re-enable the logins. The local drill restores within one cluster only.
-* Take down a publication (superuser `psql`):
+* Administration page (`/#/admin`), from migration 003. Off until you store a token hash: generate a token yourself
+  (`python3 -c "import secrets,hashlib;t=secrets.token_urlsafe(32);print(t);print(hashlib.sha256(t.encode()).hexdigest())"`),
+  keep the token in your password manager, and on the server run `sh scripts/set-admin-token.sh <hash>`. Repeat with a
+  new hash to rotate; `DELETE FROM admin_credentials` turns administration off. Without a stored token, and with a
+  wrong one, every `/api/v1/admin/*` URL answers 404. The page lists every submission, private ones included, filters
+  by state and provider/region/CPU text, shows the complete stored result, consents, delivery states and activity,
+  and can **take down** (optionally also **block publishing**, which stops the owner re-publishing), **allow
+  publishing again**, and **delete permanently**. It cannot publish anyone's result (that needs their consent) and
+  never shows e-mail addresses. Every view and action is written to `audit_events`. The
+  token alone is the only protection, and the proxy allows 30 requests a minute per address on that path. A second
+  factor can only gate the path `/api/v1/admin/*` (browsers never send the `#/admin` part to any server), for example
+  with Cloudflare Access; the page's requests then fail until you have opened one admin API URL in the same browser to
+  get the Access cookie. That setup is untested here. Upgrading to 003 needs `./scripts/init-db.sh` (the upgrade
+  does not run migrations by itself), and the token is a separate step.
+* Take down a publication by hand (superuser `psql`), if the page is unavailable:
 
 ```sql
 BEGIN;
@@ -142,5 +156,3 @@ UPDATE publications SET withdrawn_at=now(), sanitized_data='{}' WHERE id='PUBLIC
 INSERT INTO audit_events(action,subject_id) VALUES('operator_takedown','PUBLIC_ID');
 COMMIT;
 ```
-
-  The owner can republish; to prevent that, delete the run behind the submission instead.

@@ -9,6 +9,12 @@
 * Uploads are validated against a closed schema and metric registry; the public document is built field by field.
 * Streamed body limit in the app; request, connection and write rate limits in `deploy/nginx.conf`, which
   overwrites `X-Forwarded-For`. The API trusts forwarded headers only from the proxy's fixed address.
+* Operator administration (migration 003) is a separate capability: a SHA-256 token hash stored in `admin_credentials`,
+  checked inside every `ovb_admin_*` function (no token stored = all answer 404, like a wrong token). Only the
+  superuser can set it; the API role can execute the admin functions but not read the table. Admin functions list,
+  read, take down, hold and delete, write an audit event each, never return recipient addresses, and cannot publish.
+  A leaked admin token exposes every private result and permits deletion: use a long random token, rotate it, and
+  prefer an access proxy in front. Admin paths have their own proxy rate limit and `Cache-Control: no-store`.
 * Strict CSP, no third-party assets, untrusted strings rendered as text only; CSV formula neutralisation.
 * Management and e-mail link tokens live in URL fragments and headers/bodies, never in request URLs.
 * E-mail: double opt-in, encryption at rest, per-recipient (3/24 h), per-submission (3/24 h) and global daily

@@ -5,7 +5,7 @@ The database role used here can only execute the audited functions in db/migrati
 import base64, csv, hashlib, io, json, logging, os, secrets, time, uuid
 import mimetypes
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 import psycopg
 from cryptography.exceptions import InvalidSignature
@@ -69,7 +69,7 @@ async def security_headers(request: Request, call_next):
     if request.url.path != '/docs':
         h['Strict-Transport-Security'] = 'max-age=31536000'  # ignored by browsers over plain HTTP
         h['Content-Security-Policy'] = "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-    if request.url.path.startswith(('/api/v1/submissions', '/api/v1/email')):
+    if request.url.path.startswith(('/api/v1/submissions', '/api/v1/email', '/api/v1/admin')):
         h['Cache-Control'] = 'no-store'
     elif request.url.path == '/' or request.url.path.startswith('/static/'):
         h['Cache-Control'] = 'no-cache'  # revalidate, so a deploy never mixes old and new assets
@@ -89,7 +89,7 @@ async def invalid_request(request, exc):
 
 @app.exception_handler(psycopg.Error)
 async def database_error(request, exc):
-    known = {'OV404': (404, 'Not found'), 'OV409': (409, 'Management token already used for a different result'),
+    known = {'OV404': (404, 'Not found'), 'OV403': (403, 'Publication of this result is blocked by the operator'), 'OV409': (409, 'Management token already used for a different result'),
              'OV429': (429, 'E-mail rate limit reached; try again later')}
     if exc.sqlstate in known:
         status, detail = known[exc.sqlstate]
@@ -229,6 +229,72 @@ def unpublish(sid: str, authorization: str | None = Header(None)):
 def delete(sid: str, authorization: str | None = Header(None)):
     one('SELECT ovb_delete(%s,%s)', capability(sid, authorization))
     return {'deleted': True, 'note': 'Removed from the live database. Existing backups expire on the operator retention schedule.'}
+
+
+# ---- Operator administration (db/migrations/003). The token is checked in the database, next to the data. -----------
+# Without a stored token, or with a wrong one, every endpoint answers 404 like any unknown path, and none is in the schema.
+
+def admin_token(authorization):
+    token = authorization[7:].strip() if authorization and authorization.startswith('Bearer ') else ''
+    if not token:
+        raise HTTPException(404, 'Not found')
+    return digest(token)
+
+
+def admin_id(sid):
+    try:
+        return uuid.UUID(sid)
+    except ValueError:
+        raise HTTPException(404, 'Not found')
+
+
+class Takedown(BaseModel):
+    hold: bool = True  # also stop the owner from publishing it again
+
+
+@app.get('/api/v1/admin/overview', include_in_schema=False)
+def admin_overview(authorization: str | None = Header(None)):
+    return one('SELECT ovb_admin_overview(%s)', (admin_token(authorization),))[0]
+
+
+@app.get('/api/v1/admin/submissions', include_in_schema=False)
+def admin_list(state: Literal['all', 'published', 'private', 'held'] = 'all', q: str = Query('', max_length=80),
+               limit: int = Query(25, ge=1, le=100), offset: int = Query(0, ge=0, le=100000),
+               authorization: str | None = Header(None)):
+    return one('SELECT ovb_admin_list(%s,%s,%s,%s,%s)', (admin_token(authorization), state, q, limit, offset))[0]
+
+
+@app.get('/api/v1/admin/submissions/{sid}', include_in_schema=False)
+def admin_get(sid: str, authorization: str | None = Header(None)):
+    return one('SELECT ovb_admin_get(%s,%s)', (admin_token(authorization), admin_id(sid)))[0]
+
+
+@app.post('/api/v1/admin/submissions/{sid}/takedown', include_in_schema=False)
+def admin_takedown(sid: str, body: Takedown, authorization: str | None = Header(None)):
+    one('SELECT ovb_admin_takedown(%s,%s,%s)', (admin_token(authorization), admin_id(sid), body.hold))
+    return {'published': False, 'held': body.hold}
+
+
+@app.post('/api/v1/admin/submissions/{sid}/release', include_in_schema=False)
+def admin_release(sid: str, authorization: str | None = Header(None)):
+    one('SELECT ovb_admin_release(%s,%s)', (admin_token(authorization), admin_id(sid)))
+    return {'held': False}
+
+
+@app.delete('/api/v1/admin/submissions/{sid}', include_in_schema=False)
+def admin_delete(sid: str, authorization: str | None = Header(None)):
+    one('SELECT ovb_admin_delete(%s,%s)', (admin_token(authorization), admin_id(sid)))
+    return {'deleted': True}
+
+
+@app.get('/api/v1/admin/audit', include_in_schema=False)
+def admin_audit(limit: int = Query(100, ge=1, le=500), authorization: str | None = Header(None)):
+    return one('SELECT ovb_admin_audit(%s,%s)', (admin_token(authorization), limit))[0]
+
+
+@app.get('/api/v1/admin/emails', include_in_schema=False)
+def admin_emails(limit: int = Query(100, ge=1, le=500), authorization: str | None = Header(None)):
+    return one('SELECT ovb_admin_emails(%s,%s)', (admin_token(authorization), limit))[0]
 
 
 @app.post('/api/v1/submissions/{sid}/email', status_code=202)

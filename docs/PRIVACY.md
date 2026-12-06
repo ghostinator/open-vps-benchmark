@@ -19,10 +19,17 @@ view requires both public visibility and a current publication consent.
 | Recipient address, AES-256-GCM encrypted | `email_deliveries` | API and worker holding the key | wiped once the send attempt ends, on withdrawal or unsubscribe, 24 h if unconfirmed (by purge) |
 | Recipient HMAC | `email_deliveries`, `email_rate_events` (48 h), `email_suppressions` (permanent) | operator | see left |
 | Delivery rows without addresses | `email_deliveries` | operator | 90 days |
-| Audit events: action, submission id, time | `audit_events` | operator | 365 days |
+| Audit events: action, submission id, time. Operator views, take-downs and deletions are recorded too | `audit_events` | operator | 365 days |
+| Operator take-down: a withdrawal of publication consent marked as made by the operator, and a flag that blocks re-publishing | `consents`, `submissions` | operator | on delete |
 | Client IP addresses | proxy and server access logs only | operator | per host log rotation (configure) |
 
 Purge runs hourly while the e-mail worker runs; otherwise schedule `scripts/purge.sh` daily.
+
+## Operator access
+
+The operator can read every complete stored result, private or published, through an authenticated administration
+page, and can take a result down or delete it, for example after abuse or a request. Each view and action is logged
+in the audit events. The operator cannot publish a result for you and the page never shows e-mail addresses.
 
 ## Network lookup (opt-in)
 

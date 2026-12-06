@@ -5,7 +5,7 @@ Debian container (real tools). One instance was deployed on 2026-12-05 (Debian 1
 
 | Component | State | Evidence / gap |
 |---|---|---|
-| Migrations 001, 002, rollback, re-apply, upgrade repair | Working | `tests/test_integration.py` |
+| Migrations 001, 002, 003, rollback, re-apply, upgrade repair | Working | `tests/test_integration.py` |
 | Least-privilege roles and functions | Working | integration tests; smoke test with password logins |
 | Upload, private read, publish, unpublish, delete | Working | integration tests, browser walkthrough |
 | Validation and body limits | Working | integration tests |
@@ -18,6 +18,7 @@ Debian container (real tools). One instance was deployed on 2026-12-05 (Debian 1
 | Messages (Slack, Discord, Teams, Telegram, ntfy, webhook, SMTP) | Partly tested | Slack-style and ntfy delivered to a local catcher; the others only checked against mocks. No real service has received a message |
 | Workload tests and `cpu_sustained` | Working, partly checked | Unit tests; real runs on macOS (OpenSSL 4.1.1, SQLite 3.54, SSD) and in the Debian 13 container with pinned tools (OpenSSL 3.5.10, SQLite 3.46; all seven ok, output accepted by the server schema). Container disk tests used tmpfs, so only the Mac run is a real commit measurement. Never run from a VPS; the numbers are not compared with any other benchmark |
 | Server tests: nginx + wrk, PostgreSQL + pgbench, Redis (extended profile) | Working in containers, partly checked | Unit tests (parsers from real wrk 4.1.0, pgbench 16.15 and redis-benchmark 7.0 and 8.0 output); real runs on Debian 13 and Ubuntu 24.04 (PostgreSQL 16, Redis 7, nginx 1.24), as root (dropping to `nobody`), as a regular user, and with a scratch directory `nobody` cannot reach (skipped); PostgreSQL also on macOS with Homebrew. `--install-servers` checked in Debian 13 containers with systemd (fresh machine: nothing listening, new units disabled, no cluster, no leftovers; existing nginx stays enabled and running). Container disks were tmpfs. Never run on a VPS with a real disk |
+| Operator administration (`/#/admin`, migration 003) | Working locally, not deployed | Real-PostgreSQL integration tests (off until a token is stored, wrong tokens 404, list/filter/detail, take-down, hold, release, delete, token rotation, rollback); browser check in Chromium with example data (sign-in, list, detail, take-down, delete confirmation). Not run on the VM, not behind Cloudflare Access, no load test. The proxy rule in `deploy/nginx.conf` (own rate-limit zone for `/api/v1/admin/`) was not run through nginx: CI's Compose smoke test is the first check. No admin e-mail-suppression management yet |
 | `client/manage.py` | Working | end-to-end test against a live server (upload, publish, delete) |
 | Native OpenSSL, zlib, Python tests | Working | real runs |
 | sysbench, tinymembench, fio, iperf3, CPU steal, Linux system info | Working in a Linux/arm64 container | `tests/tools/check.sh` runs the real client and validates its output with the server schema; fio used tmpfs scratch (command check, not a measurement). iperf3 over loopback only |
