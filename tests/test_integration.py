@@ -288,6 +288,11 @@ class Integration(unittest.TestCase):
         self.assertEqual(self.sql("SELECT count(*) FROM submissions WHERE series_hash = %s", (secret,))[0][0], 0)  # only the hash is stored
         self.assertEqual(self.client.get('/api/v1/series', headers={'Authorization': 'Bearer ' + secret}).headers['cache-control'], 'no-store')
 
+    def test_old_three_argument_upload_call_still_works_during_a_deploy(self):
+        with psycopg.connect(url(self.name, 'ovb_api')) as conn:
+            sid = conn.execute("SELECT ovb_create_submission(%s,%s::jsonb,'v1')", (hashlib.sha256(b'old-api').hexdigest(), json.dumps(result()))).fetchone()[0]
+        self.assertEqual(self.sql('SELECT series_hash FROM submissions WHERE id=%s', (sid,))[0][0], None)
+
     def test_operator_publishes_only_results_marked_as_theirs(self):
         admin = self.admin_login()
         sid, auth = self.upload()

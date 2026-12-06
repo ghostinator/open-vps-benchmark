@@ -72,7 +72,7 @@ class Auto(unittest.TestCase):
     def test_upload_publish_email_and_messages_carry_no_secret(self):
         config = self.config(f'SLACK_WEBHOOK_URL={SECRET_URL}\nTEAMS_WEBHOOK_URL={SECRET_URL}\nDISCORD_WEBHOOK_URL={SECRET_URL}\n'
                              'TELEGRAM_BOT_TOKEN=123:abc\nTELEGRAM_CHAT_ID=42\n#NTFY_URL=https://off.invalid\n')
-        code, output = self.go('--consent-upload', '--consent-publication', '--email', 'a@example.com', '--consent-email', config=config)
+        code, output = self.go('--consent-upload', '--track-server', '--series-file', str(self.path / 'series'), '--consent-publication', '--email', 'a@example.com', '--consent-email', config=config)
         self.assertEqual(code, 0, output)
         self.assertEqual([c.rsplit('/', 1)[1] for c in self.calls], ['submissions', 'publish', 'email'])
         self.assertEqual(len(self.sent), 4)
@@ -82,7 +82,7 @@ class Auto(unittest.TestCase):
             self.assertIn('/#/r/public-id', text)
             for secret in (TOKEN, '/#/manage', 'SECRET', 'a@example.com'):
                 self.assertNotIn(secret, text)
-        self.assertNotIn(TOKEN, output)
+        self.assertEqual(output.count(TOKEN), 1)  # only the private chart link printed on the console; never in a message above
         self.assertNotIn('SECRET-PATH', output)
         by_url = {url: data for url, data in self.sent if 'telegram' not in url}
         self.assertEqual(len(by_url), 1)  # same address for all three here; check shapes instead
