@@ -387,6 +387,9 @@ python3 client/benchmark.py --accept-impact --output result.json`;
           h('p', {}, `Uploaded ${stamp(d.created_at)} UTC. ${d.visibility === 'public' ? 'Published' : 'Private'}${d.held ? ', publishing blocked' : ''}. `,
             d.public_id ? h('a', { href: `#/r/${d.public_id}` }, 'Public page') : null),
           h('section', { class: 'panel' }, h('h2', {}, 'Actions'),
+            h('p', {}, d.mine ? 'This is marked as your own result.' : 'Not marked as yours.'),
+            action(d.mine ? 'Not mine' : 'Mark as mine', async () => { await call(`/submissions/${sid}/mine`, { method: 'POST', body: { mine: !d.mine } }); done(); }, { class: 'quiet' }),
+            d.mine ? action('Publish my result', async () => { await call(`/submissions/${sid}/publish`, { method: 'POST' }); done(); }) : null,
             action('Take down', async () => { await call(`/submissions/${sid}/takedown`, { method: 'POST', body: { hold: false } }); done(); }, { disabled: d.visibility !== 'public' }),
             action('Take down and block publishing', async () => { await call(`/submissions/${sid}/takedown`, { method: 'POST', body: { hold: true } }); done(); }, { class: 'quiet' }),
             d.held ? action('Allow publishing again', async () => { await call(`/submissions/${sid}/release`, { method: 'POST' }); done(); }, { class: 'quiet' }) : null,
@@ -416,7 +419,7 @@ python3 client/benchmark.py --accept-impact --output result.json`;
           h('p', {}, `${list.total} found. Private results are visible here to you as the operator.`),
           list.items.length ? table(['Uploaded (UTC)', 'Provider and region as claimed', 'Server', 'Profile', 'Tests', 'State', 'Publish consent', 'Report e-mail', ''],
             list.items.map(i => [stamp(i.created_at), [i.provider, i.region].filter(Boolean).join(', ') || '—', [i.cpu_model, i.vcpu_count && `${i.vcpu_count} vCPU`].filter(Boolean).join(', ') || '—',
-              i.profile || '—', String(i.measurements), i.held ? 'Blocked' : i.visibility === 'public' ? 'Published' : 'Private', yesNo(i.publication_consent),
+              i.profile || '—', String(i.measurements), (i.held ? 'Blocked' : i.visibility === 'public' ? 'Published' : 'Private') + (i.mine ? ' (mine)' : ''), yesNo(i.publication_consent),
               i.report_emails.length ? i.report_emails.join(', ') : '—', link(i.id)])) : h('p', {}, 'Nothing matches.'),
           h('p', { class: 'actions' }, page > 0 ? h('a', { href: go(page - 1) }, 'Newer') : null, (page + 1) * size < list.total ? h('a', { href: go(page + 1) }, 'Older') : null)];
       }
@@ -439,6 +442,40 @@ python3 client/benchmark.py --accept-impact --output result.json`;
       if (!sid && error.message === 'Not found') { sessionStorage.removeItem('ovb-admin'); return adminSignIn('That token was not accepted.'); }
       throw error;
     }
+  },
+
+  // The private long-term chart of one machine. The secret in the address never leaves this browser except as a header.
+  async series(secret) {
+    const items = await api('/api/v1/series', { token: secret });
+    const full = [...new Set(items.flatMap(i => Object.entries(i.metrics).flatMap(([n, m]) => Object.keys(m.values || {}).map(k => `${n}.${k}`))))];
+    const profiles = [...new Set(items.map(i => i.profile))];
+    const metric = metricSelect(full, full.find(f => f.startsWith('cpu_')) || full[0]);
+    const profile = h('select', { name: 'profile' }, profiles.map(p => h('option', { value: p }, p)));
+    const area = h('div');
+    const visibility = Object.fromEntries(items.map(i => [i.id, i.visibility]));
+    const draw = () => {
+      const [name, key] = metric.value.split('.');
+      const rows = items.filter(i => i.profile === profile.value && i.metrics[name]?.values?.[key] != null);
+      const method = rows.at(-1)?.metrics[name].method;
+      const points = rows.filter(i => i.metrics[name].method === method).map(i => ({ id: i.id, t: Date.parse(i.created_at), v: i.metrics[name].values[key], day: day(i.created_at) }));
+      if (!points.length) return area.replaceChildren(h('p', {}, 'No results for this test and profile.'));
+      const t0 = points[0].t, span = (points.at(-1).t - t0) || 1, top = Math.max(...points.map(p => p.v)) || 1;
+      const x = p => points.length === 1 ? 400 : 20 + (p.t - t0) / span * 760, y = p => 210 - p.v / top * 180;
+      const chart = shape('svg', { class: 'chart', viewBox: '0 0 800 240', role: 'img', 'aria-label': `${testName(metric.value)} over time; values in the table below` },
+        shape('line', { class: 'axis', x1: 20, x2: 780, y1: 210, y2: 210 }), shape('text', { x: 20, y: 20 }, `max ${format(key, top)}`),
+        shape('polyline', { class: 'line', points: points.map(p => `${x(p)},${y(p)}`).join(' ') }),
+        ...points.map(p => shape('circle', { class: 'dot', cx: x(p), cy: y(p), r: 4 })), shape('text', { x: 20, y: 232 }, points[0].day));
+      if (points.length > 1) chart.append(shape('text', { x: 780, y: 232, 'text-anchor': 'end' }, points.at(-1).day));
+      const older = rows.length - points.length;
+      area.replaceChildren(...[chart, older ? h('p', { class: 'muted' }, `${older} older result${older > 1 ? 's' : ''} used an earlier method version and ${older > 1 ? 'are' : 'is'} left out.`) : null,
+        table(['Date', 'Value', 'Result'], points.map(p => [p.day, format(key, p.v), visibility[p.id] === 'public' ? h('a', { href: `#/r/${p.id}` }, 'Public page') : 'Private']))].filter(Boolean));
+    };
+    metric.addEventListener('change', draw);
+    profile.addEventListener('change', draw);
+    draw();
+    return [h('h1', {}, 'This machine over time'),
+      h('p', { class: 'muted' }, `${items.length} result${items.length > 1 ? 's' : ''}, private unless you published them. Keep this address secret: anyone with it can see these results.`),
+      h('div', { class: 'filters' }, field('Test', metric), field('Profile', profile)), area];
   },
 
   async methodology() {

@@ -51,6 +51,17 @@ A missing submission, a wrong token and a missing header all return the same `40
 
 An owner whose result is held gets 403 when publishing it.
 
+## Long-term chart of one machine (secret in the header)
+
+`POST /api/v1/submissions` accepts an optional `series_token` (43-128 URL-safe characters, client-generated). Only its
+hash is stored. `GET /api/v1/series` with `Authorization: Bearer <series token>` returns up to the 120 newest results
+that used it (private ones included, no management tokens), oldest first, each with profile, claimed provider and region,
+visibility and the measured values by test and method version. Unknown or missing secrets get 404; responses are `no-store`.
+The web page is `/#/series/<token>`.
+
+Operator additions (admin token): `POST /api/v1/admin/submissions/{id}/mine` `{"mine": true}` marks a result as the
+operator's own; `POST .../publish` publishes only such a result (404 for anyone else's, 403 under a hold).
+
 ## Command line
 
 ```bash

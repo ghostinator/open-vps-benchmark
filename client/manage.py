@@ -42,6 +42,19 @@ def save_private(path, document, create=False):
         json.dump(document, f, indent=2)
 
 
+def series_secret(path):
+    """The per-machine secret that groups your uploads for a private chart. Created once, readable by you only."""
+    path = pathlib.Path(path or (os.environ.get('XDG_CONFIG_HOME') or pathlib.Path.home() / '.config') / 'open-vps-benchmark' / 'series-token')
+    if path.exists():
+        return path.read_text().strip()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    secret = secrets.token_urlsafe(32)
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        f.write(secret + '\n')
+    return secret
+
+
 def upload(a):
     if not a.consent_upload:
         raise SystemExit('Nothing sent. Add --consent-upload to store this result privately on the server.')
@@ -56,10 +69,13 @@ def upload(a):
         saved = {'server': server_url(a.server), 'management_token': secrets.token_urlsafe(32)}
         save_private(path, saved, create=True)
     reply = call(saved['server'], 'POST', '/api/v1/submissions',
-                 {'result': result, 'upload_consent': True, 'policy_version': POLICY, 'management_token': saved['management_token']})
+                 {'result': result, 'upload_consent': True, 'policy_version': POLICY, 'management_token': saved['management_token'],
+                  **({'series_token': series_secret(a.series_file)} if a.track_server else {})})
     saved['id'] = reply['id']
     save_private(path, saved)
     print(f'Uploaded privately. Submission {saved["id"]}. Keep {path} secret: it is the only way to manage or delete it.')
+    if a.track_server:
+        print(f'Private chart of this machine over time (the link is a secret): {saved["server"]}/#/series/{series_secret(a.series_file)}')
 
 
 def remote(a):
@@ -125,6 +141,8 @@ def main(argv=None):
     u.add_argument('--server', required=True)
     u.add_argument('--credentials')
     u.add_argument('--consent-upload', action='store_true')
+    u.add_argument('--track-server', action='store_true', help='Group this machine\'s uploads with a secret kept on this machine, for a private chart')
+    u.add_argument('--series-file', help='Where that secret is kept (default ~/.config/open-vps-benchmark/series-token)')
     u.set_defaults(run=upload)
     for name in ('show', 'status', 'publish', 'unpublish', 'delete', 'email', 'email-withdraw'):
         s = sub.add_parser(name)

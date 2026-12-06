@@ -69,7 +69,7 @@ async def security_headers(request: Request, call_next):
     if request.url.path != '/docs':
         h['Strict-Transport-Security'] = 'max-age=31536000'  # ignored by browsers over plain HTTP
         h['Content-Security-Policy'] = "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
-    if request.url.path.startswith(('/api/v1/submissions', '/api/v1/email', '/api/v1/admin')):
+    if request.url.path.startswith(('/api/v1/submissions', '/api/v1/email', '/api/v1/admin', '/api/v1/series')):
         h['Cache-Control'] = 'no-store'
     elif request.url.path == '/' or request.url.path.startswith('/static/'):
         h['Cache-Control'] = 'no-cache'  # revalidate, so a deploy never mixes old and new assets
@@ -140,6 +140,8 @@ class Submission(BaseModel):
     policy_version: str = POLICY
     # Optional client-generated token: makes upload retries idempotent and survives a lost response.
     management_token: str | None = Field(None, pattern=r'^[A-Za-z0-9_-]{43,128}$')
+    # Optional client-held secret that groups one machine's uploads for a private long-term chart. Only its hash is kept.
+    series_token: str | None = Field(None, pattern=r'^[A-Za-z0-9_-]{43,128}$')
 
 
 class Publish(BaseModel):
@@ -190,7 +192,8 @@ def submit(body: Submission):
         raise HTTPException(413, 'Result too large')
     stored = parse_result(body.result).model_dump(mode='json', exclude_none=True)
     token = body.management_token or secrets.token_urlsafe(32)
-    sid = one('SELECT ovb_create_submission(%s,%s::jsonb,%s)', (digest(token), json.dumps(stored), body.policy_version))[0]
+    series = digest(body.series_token) if body.series_token else None
+    sid = one('SELECT ovb_create_submission(%s,%s::jsonb,%s,%s)', (digest(token), json.dumps(stored), body.policy_version, series))[0]
     return {'id': str(sid), 'management_token': token, 'visibility': 'private',
             'warning': 'Save token now; it cannot be recovered'}
 
@@ -285,6 +288,40 @@ def admin_release(sid: str, authorization: str | None = Header(None)):
 def admin_delete(sid: str, authorization: str | None = Header(None)):
     one('SELECT ovb_admin_delete(%s,%s)', (admin_token(authorization), admin_id(sid)))
     return {'deleted': True}
+
+
+class Mine(BaseModel):
+    mine: bool
+
+
+@app.post('/api/v1/admin/submissions/{sid}/mine', include_in_schema=False)
+def admin_mine(sid: str, body: Mine, authorization: str | None = Header(None)):
+    one('SELECT ovb_admin_set_mine(%s,%s,%s)', (admin_token(authorization), admin_id(sid), body.mine))
+    return {'mine': body.mine}
+
+
+@app.post('/api/v1/admin/submissions/{sid}/publish', include_in_schema=False)
+def admin_publish(sid: str, authorization: str | None = Header(None)):
+    """Only for results the operator marked as their own: publication still needs the owner's consent."""
+    token, uid = admin_token(authorization), admin_id(sid)
+    with db() as conn:
+        stored = conn.execute('SELECT ovb_admin_get(%s,%s)', (token, uid)).fetchone()[0]
+        if not stored['mine']:
+            raise HTTPException(404, 'Not found')
+        view = public_view(parse_result(stored['result']))
+        if not view['metrics']:
+            raise HTTPException(422, 'Result has no publishable measurements')
+        pid = conn.execute('SELECT ovb_admin_publish(%s,%s,%s::jsonb,%s)', (token, uid, json.dumps(view), 'v1')).fetchone()[0]
+    return {'published': True, 'public_id': str(pid), 'page': f'/#/r/{pid}'}
+
+
+@app.get('/api/v1/series')
+def series(authorization: str | None = Header(None)):
+    """The private results of one client-held series secret, for the long-term chart."""
+    token = authorization[7:].strip() if authorization and authorization.startswith('Bearer ') else ''
+    if not token:
+        raise HTTPException(404, 'Not found')
+    return one('SELECT ovb_series(%s)', (digest(token),))[0]
 
 
 @app.get('/api/v1/admin/audit', include_in_schema=False)

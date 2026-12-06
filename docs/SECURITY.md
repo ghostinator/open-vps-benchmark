@@ -15,6 +15,10 @@
   read, take down, hold and delete, write an audit event each, never return recipient addresses, and cannot publish.
   A leaked admin token exposes every private result and permits deletion: use a long random token, rotate it, and
   prefer an access proxy in front. Admin paths have their own proxy rate limit and `Cache-Control: no-store`.
+* The optional series secret (migration 004) is a capability like the management token: stored as a SHA-256, compared in
+  the database, uniform 404, `no-store`. It exposes private results of every upload that used it, so the link must be
+  kept secret; anyone who obtains it can read them but not change or delete anything. The operator may publish only
+  results flagged `operator_owned`, recorded as an operator-owner consent.
 * Strict CSP, no third-party assets, untrusted strings rendered as text only; CSV formula neutralisation.
 * Management and e-mail link tokens live in URL fragments and headers/bodies, never in request URLs.
 * E-mail: double opt-in, encryption at rest, per-recipient (3/24 h), per-submission (3/24 h) and global daily

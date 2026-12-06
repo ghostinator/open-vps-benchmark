@@ -17,6 +17,7 @@ from tests.test_postal import ENV
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ENABLED = os.getenv('OVB_TEST_DISPOSABLE_PG') == '1'
+secrets_token = lambda: base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip('=')
 
 
 def psql(database, *args, text=None):
@@ -269,6 +270,40 @@ class Integration(unittest.TestCase):
         new = self.admin_login('new-operator-token')
         self.assertEqual(self.client.get('/api/v1/admin/overview', headers=old).status_code, 404)
         self.assertEqual(self.client.get('/api/v1/admin/overview', headers=new).status_code, 200)
+
+    def test_series_groups_one_machines_uploads_privately(self):
+        secret = secrets_token()
+        other = secrets_token()
+        for series in (secret, secret, other, None):
+            reply = self.client.post('/api/v1/submissions', json={'result': result(), 'upload_consent': True, 'policy_version': 'v1', **({'series_token': series} if series else {})})
+            self.assertEqual(reply.status_code, 201, reply.text)
+        mine = self.client.get('/api/v1/series', headers={'Authorization': 'Bearer ' + secret})
+        self.assertEqual(mine.status_code, 200)
+        self.assertEqual(len(mine.json()), 2)
+        self.assertTrue(all(i['visibility'] == 'private' and i['metrics']['cpu_openssl_aes256gcm']['values']['bytes_per_second'] == 100.0 for i in mine.json()))
+        self.assertNotIn('management', mine.text)
+        for headers in ({}, {'Authorization': 'Bearer ' + secrets_token()}, {'Authorization': 'Bearer x'}):
+            self.assertEqual(self.client.get('/api/v1/series', headers=headers).status_code, 404)
+        self.assertEqual(self.client.post('/api/v1/submissions', json={'result': result(), 'upload_consent': True, 'series_token': 'short'}).status_code, 422)
+        self.assertEqual(self.sql("SELECT count(*) FROM submissions WHERE series_hash = %s", (secret,))[0][0], 0)  # only the hash is stored
+        self.assertEqual(self.client.get('/api/v1/series', headers={'Authorization': 'Bearer ' + secret}).headers['cache-control'], 'no-store')
+
+    def test_operator_publishes_only_results_marked_as_theirs(self):
+        admin = self.admin_login()
+        sid, auth = self.upload()
+        publish = lambda: self.client.post(f'/api/v1/admin/submissions/{sid}/publish', headers=admin)
+        self.assertEqual(publish().status_code, 404)  # somebody else's result: consent is theirs
+        self.assertEqual(self.client.get('/api/v1/public').json(), [])
+        self.assertEqual(self.client.post(f'/api/v1/admin/submissions/{sid}/mine', headers=admin, json={'mine': True}).status_code, 200)
+        reply = publish()
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(self.client.get(f'/api/v1/public/{reply.json()["public_id"]}').status_code, 200)
+        detail = self.client.get(f'/api/v1/admin/submissions/{sid}', headers=admin).json()
+        self.assertEqual((detail['mine'], detail['visibility']), (True, 'public'))
+        self.assertIn('operator-owner', [c['evidence'].get('actor') for c in detail['consents']])
+        self.client.post(f'/api/v1/admin/submissions/{sid}/takedown', headers=admin, json={'hold': True})
+        self.assertEqual(publish().status_code, 403)  # a hold still applies
+        self.assertEqual(self.client.get('/api/v1/admin/submissions', headers=admin).json()['items'][0]['mine'], True)
 
     # public queries ----------------------------------------------------------------------------
     def test_leaderboard_history_compare_export(self):
@@ -536,14 +571,16 @@ class Migrations(unittest.TestCase):
             migrate(name)
             self.assertEqual(psql(name, '-At', '-c', 'SELECT count(*) FROM benchmark_runs').strip(), '0')
             migrate(name)  # idempotent
+            psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '004_series.down.sql'))
             psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '003_admin.down.sql'))
             self.assertEqual(psql(name, '-At', '-c', "SELECT count(*) FROM pg_proc WHERE proname LIKE 'ovb\\_admin\\_%'").strip(), '0')
-            migrate(name)  # 003 again, then roll back both
+            migrate(name)  # 003 and 004 again, then roll back all three
+            psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '004_series.down.sql'))
             psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '003_admin.down.sql'))
             psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '002_security.down.sql'))
             self.assertEqual(psql(name, '-At', '-c', "SELECT count(*) FROM pg_proc WHERE proname LIKE 'ovb\\_%'").strip(), '0')
             migrate(name)
-            self.assertEqual(psql(name, '-At', '-c', 'SELECT count(*) FROM schema_migrations').strip(), '3')
+            self.assertEqual(psql(name, '-At', '-c', 'SELECT count(*) FROM schema_migrations').strip(), '4')
         finally:
             psql('postgres', '-c', f'DROP DATABASE {name} WITH (FORCE)')
 

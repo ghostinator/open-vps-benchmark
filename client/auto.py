@@ -23,6 +23,8 @@ def parser():
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--consent-upload', action='store_true', help='Store the complete result privately on --server')
     p.add_argument('--consent-publication', action='store_true', help='Also publish the anonymised summary')
+    p.add_argument('--track-server', action='store_true', help='Group this machine\'s uploads with a private secret, so you can chart it over time')
+    p.add_argument('--series-file', help=argparse.SUPPRESS)
     p.add_argument('--email', metavar='ADDRESS', help='Ask --server to e-mail the report; you confirm each one by link')
     p.add_argument('--consent-email', action='store_true')
     p.add_argument('--server', default=SERVER)
@@ -64,6 +66,8 @@ def check(p, a, rest):
         p.error('Results are named by time; choose the folder with --results-dir')
     if (a.consent_publication or a.email or a.consent_email) and not a.consent_upload:
         p.error('Publishing and e-mail need the result on the server: add --consent-upload')
+    if a.track_server and not a.consent_upload:
+        p.error('--track-server needs --consent-upload')
     if bool(a.email) != a.consent_email:
         p.error('E-mail needs both --email ADDRESS and --consent-email')
     if a.consent_upload:
@@ -115,7 +119,8 @@ def run(a, rest):
         credentials = str(output) + '.credentials.json'
         step = 'Upload'
         try:
-            manage.main(['upload', str(output), '--server', a.server, '--credentials', credentials, '--consent-upload'])
+            manage.main(['upload', str(output), '--server', a.server, '--credentials', credentials, '--consent-upload',
+                         *(['--track-server', *(['--series-file', a.series_file] if a.series_file else [])] if a.track_server else [])])
             remote = lambda command, **extra: manage.remote(argparse.Namespace(command=command, credentials=credentials, **extra))
             if a.consent_publication:
                 step = 'Publication'

@@ -53,6 +53,12 @@ Uploads go to `https://vpsbench.sanluisvalley.industries`; choose another with `
 `--disk-dir /var/tmp` (needs 1 GiB free) or any other benchmark option. Results and their private credentials files are
 kept in `~/.local/share/open-vps-benchmark/`.
 
+**Chart one machine over time:** add `--track-server` (with `--consent-upload`). The client keeps a random secret in
+`~/.config/open-vps-benchmark/series-token` and sends it with each upload; the server stores only its hash. The run
+prints a private link, `https://…/#/series/<secret>`, that charts any test over time with a test and profile selector.
+It shows private results too, so keep the link secret. It is not linked to an address or a person. Without the flag
+nothing is grouped.
+
 ### Messages and schedules
 
 ```bash

@@ -25,11 +25,18 @@ view requires both public visibility and a current publication consent.
 
 Purge runs hourly while the e-mail worker runs; otherwise schedule `scripts/purge.sh` daily.
 
+## Long-term chart (opt-in)
+
+With `--track-server` the client sends a random per-machine secret, and the server keeps only its SHA-256 on each
+uploaded result. Whoever holds the secret link can read those results, private ones included, as a chart. It is not tied
+to an e-mail address, a name or an IP address, and deleting a result removes it from the chart. Without the flag nothing
+links two uploads. An e-mail portal is not built; if added it will need its own explicit consent.
+
 ## Operator access
 
 The operator can read every complete stored result, private or published, through an authenticated administration
 page, and can take a result down or delete it, for example after abuse or a request. Each view and action is logged
-in the audit events. The operator cannot publish a result for you and the page never shows e-mail addresses.
+in the audit events. The operator cannot publish somebody else's result and the page never shows e-mail addresses. The operator can mark results as their own and publish only those.
 
 ## Network lookup (opt-in)
 

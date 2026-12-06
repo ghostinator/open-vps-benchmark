@@ -15,13 +15,14 @@ class Auto(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.path = pathlib.Path(self.dir.name)
-        self.calls, self.sent = [], []
+        self.calls, self.sent, self.bodies = [], [], []
 
     def go(self, *args, fail=None, config=None):
         def bench(argv):
             pathlib.Path(argv[argv.index('--output') + 1]).write_text(json.dumps(result()))
         def call(server, method, path, body=None, token=None):
             self.calls.append(path)
+            self.bodies.append(body)
             if fail and path.endswith(fail):
                 raise SystemExit('Server returned 429: slow down')
             return {'id': 'abc', 'page': '/#/r/public-id'}
@@ -40,6 +41,20 @@ class Auto(unittest.TestCase):
         path.write_text(text)
         path.chmod(mode)
         return path
+
+    def test_server_tracking_is_opt_in_and_the_secret_stays_private_and_stable(self):
+        file = self.path / 'series-token'
+        self.go('--consent-upload')
+        self.assertNotIn('series_token', self.bodies[-1])
+        self.assertFalse(file.exists())
+        with self.assertRaises(SystemExit):
+            self.go('--track-server')  # tracking needs the upload it is attached to
+        _, output = self.go('--consent-upload', '--track-server', '--series-file', str(file))
+        first = self.bodies[-1]['series_token']
+        self.assertEqual(oct(file.stat().st_mode & 0o777), '0o600')
+        self.assertIn(f'/#/series/{first}', output)
+        self.go('--consent-upload', '--track-server', '--series-file', str(file))
+        self.assertEqual(self.bodies[-1]['series_token'], first)
 
     def test_nothing_leaves_without_its_flag(self):
         self.assertEqual(self.go()[0], 0)
