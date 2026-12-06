@@ -208,8 +208,8 @@ def main(argv=None):
         if host and not re.fullmatch(r'[A-Za-z0-9_:][A-Za-z0-9._:-]{0,252}', host):  # never starts with '-'
             p.error('Invalid host name or address')
     for value in (a.provider, a.region):
-        if value and not re.fullmatch(r'[A-Za-z0-9 ._()+&-]{1,40}', value):
-            p.error('--provider/--region: up to 40 letters, digits, spaces or ._()+&-')
+        if value and not re.fullmatch(r'[A-Za-z0-9 ._,()+&-]{1,40}', value):
+            p.error('--provider/--region: up to 40 letters, digits, spaces or . , _ ( ) + & -')
     if a.yabs_sha256 and not a.yabs_script:
         p.error('YABS checksum supplied without script')
     output = pathlib.Path(a.output)

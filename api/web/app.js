@@ -315,9 +315,9 @@ python3 client/benchmark.py --accept-impact --output result.json`;
   submit() {
     const file = h('input', { type: 'file', accept: '.json,application/json' });
     const consent = h('input', { type: 'checkbox' });
-    const claim = name => input(name, '', { maxlength: 40, pattern: '[A-Za-z0-9 ._\\(\\)+&\\-]*' });
-    const provider = claim('provider');
-    const region = claim('region');
+    const claim = (name, placeholder) => input(name, '', { maxlength: 40, placeholder, pattern: '[A-Za-z0-9 ._,\\(\\)+&\\-]*' });
+    const provider = claim('provider', 'for example Hetzner');
+    const region = claim('region', 'for example Dallas, TX');
     const out = h('div', {});
     // Generated once per page view, so retrying after a lost response is idempotent.
     const token = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -330,7 +330,7 @@ python3 client/benchmark.py --accept-impact --output result.json`;
         if (file.files[0].size > 256 * 1024) throw new Error('File is larger than 256 KiB.');
         const result = JSON.parse(await file.files[0].text());
         for (const box of [provider, region]) {
-          if (!box.validity.valid) throw new Error('Provider and region may use letters, digits, spaces and . _ ( ) + & - only.');
+          if (!box.validity.valid) throw new Error('Provider and region may use letters, digits, spaces and . , _ ( ) + & - only (up to 40 characters).');
           if (box.value.trim()) result[box.name] = box.value.trim();  // otherwise keep what the file says
         }
         const reply = await api('/api/v1/submissions', { method: 'POST', body: { result, upload_consent: true, policy_version: 'v1', management_token: token } });

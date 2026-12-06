@@ -81,7 +81,7 @@ def Text(length, pattern):
 
 Label = Text(80, r'^[A-Za-z0-9 ._,()+:@/_-]*$')
 # Publishable free text: no markup, URLs or e-mail addresses.
-PublicName = Text(40, r'^[A-Za-z0-9 ._()+&-]*$')
+PublicName = Text(40, r'^[A-Za-z0-9 ._,()+&-]*$')
 Version = Text(60, r'^[A-Za-z0-9 ._()+:-]*$')
 Num = Annotated[float, Field(ge=0, le=1e18)]
 Short = Text(200, r'^[^\x00]*$')

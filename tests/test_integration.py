@@ -2,7 +2,7 @@
 
 Requires a DISPOSABLE cluster (roles are cluster-wide): OVB_TEST_DISPOSABLE_PG=1 plus PGHOST/PGUSER of a superuser.
 """
-import base64, hashlib, json, os, pathlib, re, socket, subprocess, sys, tempfile, time, unittest, uuid, urllib.request
+import base64, csv, hashlib, io, json, os, pathlib, re, socket, subprocess, sys, tempfile, time, unittest, uuid, urllib.request
 from unittest import mock
 
 import psycopg
@@ -311,6 +311,16 @@ class Integration(unittest.TestCase):
         self.assertEqual(self.client.get('/api/v1/admin/submissions', headers=admin).json()['items'][0]['mine'], True)
 
     # public queries ----------------------------------------------------------------------------
+    def test_commas_in_provider_and_region_survive_filters_and_csv(self):
+        data = result(100, 'quick', 'Hetzner, Inc')
+        data['region'] = 'Dallas, TX'
+        self.publish(*self.upload(data))
+        rows = list(csv.reader(io.StringIO(self.client.get('/api/v1/export.csv').text)))
+        header = rows[0]
+        self.assertEqual([(r[header.index('provider')], r[header.index('region')]) for r in rows[1:]], [('Hetzner, Inc', 'Dallas, TX')])
+        query = '/api/v1/leaderboard?metric=cpu_openssl_aes256gcm.bytes_per_second&profile=quick&provider=hetzner,%20inc&region=Dallas,%20TX'
+        self.assertEqual([e['value'] for e in self.client.get(query).json()['entries']], [100])
+
     def test_leaderboard_history_compare_export(self):
         ids = []
         for value, profile, provider in ((100, 'quick', 'Alpha'), (300, 'quick', '+Beta'), (900, 'standard', 'Alpha')):
