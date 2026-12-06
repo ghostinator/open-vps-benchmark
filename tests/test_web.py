@@ -38,6 +38,19 @@ class Names(unittest.TestCase):
             self.assertNotIn(banned, body)
         self.assertEqual(summary.amount('bytes_per_second', 8750001544.28), '8,750 MB/s')
 
+    def test_workloads_have_a_heading_and_readable_names_in_the_report(self):
+        data = result()
+        data['metrics']['workload_sqlite_queries'] = {'status': 'ok', 'values': {'lookups_per_second': 4.7e6}}
+        data['metrics']['workload_tls_signing'] = {'status': 'ok', 'values': {'signatures_rsa2048_per_second': 2900.2}}
+        data['metrics']['cpu_sustained'] = {'status': 'ok', 'values': {'sustained_fraction': 0.973, 'last_events_per_second': 880.5}}
+        with mock.patch.dict(os.environ, ENV):
+            body = mail.report_message(data, None, 'hash')[1]
+        for expected in ('\nWorkloads\n---------\n', 'Database queries (SQLite)', 'Lookups per second: 4,700,000 lookups/s',
+                         'RSA-2048 signatures per second: 2,900.2 signatures/s', 'Speed over time, all threads',
+                         'Speed at the end compared with the start: 97.3 %', 'Events per second at the end: 880.5 events/s'):
+            self.assertIn(expected, body)
+        self.assertNotIn('workload_', body)
+
     def test_submitted_names_in_mail_cannot_become_links(self):
         data = result(provider='visit evil.example.com')
         data['system'].update(network_asn=14618, network_name='Amazon.com, Inc.')

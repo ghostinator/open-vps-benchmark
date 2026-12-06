@@ -4,7 +4,7 @@ Every module returns one metric record: status, method version, median values, r
 value, coefficient of variation, tool version and the exact command (private paths and hosts redacted).
 Changing a command or a parser requires a new method version.
 """
-import http.client, ipaddress, json, pathlib, random, re, shutil, socket, ssl, statistics, subprocess, sys, tempfile, time
+import http.client, importlib, ipaddress, itertools, json, os, pathlib, random, re, shutil, socket, ssl, statistics, subprocess, sys, tempfile, time
 import urllib.request, zlib
 
 # name -> (fio --rw, --bs)
@@ -148,6 +148,284 @@ def tinymembench():
     return record
 
 
+# ---- Workloads: stand-ins for what a server is used for (not the real software) ---------------
+
+def _python():
+    return 'Python ' + '.'.join(map(str, sys.version_info[:3]))
+
+
+def _optional(module, method):
+    """Import a standard-library module that minimal Python builds may lack."""
+    try:
+        return importlib.import_module(module), None
+    except ImportError:
+        return None, skipped(method, f'{module}_not_available')
+
+
+def _rate(work, seconds, per_call=1):
+    """Call work() until `seconds` have passed (at least once); return operations per second."""
+    start, done = time.perf_counter(), 0
+    while True:
+        work()
+        done += per_call
+        elapsed = time.perf_counter() - start
+        if elapsed >= seconds:
+            return done / elapsed
+
+
+USERS, ORDERS, LOOKUPS_PER_CALL = 20000, 100000, 50000
+SQLITE_SCHEMA = ('CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT, region INTEGER);'
+                 'CREATE TABLE orders(id INTEGER PRIMARY KEY, user_id INTEGER, amount INTEGER);'
+                 'CREATE INDEX orders_user ON orders(user_id);')
+# Many lookups inside one statement, so Python call overhead stays negligible next to SQLite itself.
+SQLITE_LOOKUPS = (f'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {LOOKUPS_PER_CALL}) '
+                  f'SELECT sum(u.region) FROM n JOIN users u ON u.id = (n.i * 7919) % {USERS} + 1')
+SQLITE_AGGREGATE = ('SELECT u.region, count(*), sum(o.amount) FROM orders o JOIN users u ON u.id = o.user_id '
+                    'WHERE o.user_id BETWEEN ? AND ? GROUP BY u.region')
+
+
+def sqlite_queries(seconds, repeats):
+    """Point lookups by primary key and an indexed join with totals, in memory: processor and memory, no disk."""
+    method = 'sqlite-memory-queries-v1'
+    sqlite3, missing = _optional('sqlite3', method)
+    if missing:
+        return missing
+    rng = random.Random(3)
+    users = [(i, f'user{i}', i % 50) for i in range(1, USERS + 1)]
+    orders = [(rng.randint(1, USERS), rng.randint(1, 10000)) for _ in range(ORDERS)]
+    starts = itertools.cycle([rng.randint(1, USERS - 400) for _ in range(256)])
+    half = seconds / 2
+
+    def aggregate(db):
+        first = next(starts)
+        db.execute(SQLITE_AGGREGATE, (first, first + 399)).fetchall()
+
+    def once():
+        db = sqlite3.connect(':memory:')
+        try:
+            db.executescript(SQLITE_SCHEMA)
+            db.executemany('INSERT INTO users VALUES (?, ?, ?)', users)
+            db.executemany('INSERT INTO orders(user_id, amount) VALUES (?, ?)', orders)
+            db.commit()
+            return {'lookups_per_second': _rate(lambda: db.execute(SQLITE_LOOKUPS).fetchall(), half, LOOKUPS_PER_CALL),
+                    'aggregates_per_second': _rate(lambda: aggregate(db), half)}
+        except sqlite3.Error as exc:
+            raise RuntimeError(f'sqlite: {exc}') from exc
+        finally:
+            db.close()
+
+    return measure(method, repeats, once, 'lookups_per_second', version=clean(f'SQLite {sqlite3.sqlite_version} {_python()}'))
+
+
+def sqlite_commits(directory, seconds, repeats):
+    """One row per transaction, each commit forced to disk (write-ahead log, synchronous=FULL), as a database server does."""
+    method = 'sqlite-wal-full-sync-commit-v1'
+    if not directory:
+        return skipped(method, 'disk_opt_in_required')
+    sqlite3, missing = _optional('sqlite3', method)
+    if missing:
+        return missing
+    root = scratch_root(directory)
+    if shutil.disk_usage(root).free < 1073741824:
+        return skipped(method, 'insufficient_free_space')
+    payload, half = bytes(200), seconds / 2
+
+    def once():
+        with tempfile.TemporaryDirectory(dir=root, prefix='.ovb-sqlite-') as tmp:
+            db = sqlite3.connect(str(pathlib.Path(tmp) / 'commit.db'), isolation_level=None)
+            try:
+                if db.execute('PRAGMA journal_mode=WAL').fetchone()[0].lower() != 'wal':
+                    raise RuntimeError('write-ahead logging is not available in this directory')
+                db.execute('PRAGMA synchronous=FULL')
+                db.execute('PRAGMA fullfsync=ON')  # macOS only: plain fsync does not reach the disk there
+                db.execute('CREATE TABLE log(id INTEGER PRIMARY KEY, payload BLOB)')
+                latencies, start = [], time.perf_counter()
+                while len(latencies) < 200000 and (len(latencies) < 20 or time.perf_counter() - start < half):
+                    began = time.perf_counter_ns()
+                    db.execute('BEGIN IMMEDIATE')
+                    db.execute('INSERT INTO log(payload) VALUES (?)', (payload,))
+                    db.execute('COMMIT')
+                    latencies.append(time.perf_counter_ns() - began)
+                elapsed = time.perf_counter() - start
+            except sqlite3.Error as exc:
+                raise RuntimeError(f'sqlite: {str(exc).replace(str(root), "<scratch>")}') from exc
+            finally:
+                db.close()
+        latencies.sort()
+        return {'commits_per_second': len(latencies) / elapsed, 'latency_p50_ns': float(latencies[len(latencies) // 2]),
+                'latency_p99_ns': float(latencies[min(len(latencies) - 1, int(len(latencies) * 0.99))])}
+
+    return measure(method, repeats, once, 'commits_per_second', version=clean(f'SQLite {sqlite3.sqlite_version} {_python()}'))
+
+
+TLS_VALUES = ('signatures_rsa2048_per_second', 'signatures_ecdsa_p256_per_second', 'exchanges_x25519_per_second')
+
+
+def parse_openssl_asymmetric(text):
+    """Pair each `+DTP:` label with the `+R<n>:<operations>:...:<seconds>` line after it. The `+F` summary lines are
+    numbered differently by OpenSSL 3.5 and 4.x; these are not."""
+    out, key = {}, None
+    for line in text.splitlines():
+        if line.startswith('+DTP:'):
+            # RSA signing is the first private-key RSA line: 'rsa' in OpenSSL 3.0, 'rsa sign' (then 'rsa decrypt') later.
+            key = (TLS_VALUES[0] if line.startswith('+DTP:2048:private:rsa') and 'decrypt' not in line
+                   else TLS_VALUES[1] if line.startswith('+DTP:256:sign:')
+                   else TLS_VALUES[2] if line.startswith('+DTP:253::') else None)
+        elif line.startswith('+R') and key:
+            fields = line.split(':')
+            out[key] = float(fields[1]) / float(fields[-1])
+            key = None
+    if set(out) != set(TLS_VALUES):
+        raise ValueError('unexpected openssl speed output')
+    return out
+
+
+def openssl_tls_signing(seconds, repeats):
+    """What a web server does for every new HTTPS connection: one signature plus one key exchange."""
+    method = 'openssl-speed-tls-handshake-ops-v1'
+    if not shutil.which('openssl'):
+        return skipped(method, 'openssl_not_installed')
+    version = tool_version('openssl')
+    if version and 'LibreSSL' in version:
+        return skipped(method, 'openssl_not_supported')
+    # One second per sub-test is thousands of operations. A pass runs 5 sub-tests on OpenSSL 3.0 and 13 on 3.5 and later.
+    cmd = ['openssl', 'speed', '-mr', '-elapsed', '-seconds', '1', 'rsa2048', 'ecdsap256', 'ecdhx25519']
+    def once():
+        p = subprocess.run(cmd, timeout=90, capture_output=True, text=True, check=False)
+        if p.returncode:
+            raise RuntimeError(f'openssl exited {p.returncode}: {(p.stderr or p.stdout)[:200]}')
+        return parse_openssl_asymmetric(p.stderr + '\n' + p.stdout)  # the per-test lines are written to stderr
+
+    return measure(method, min(repeats, 3), once, TLS_VALUES[0], cmd, version)
+
+
+def _web_log():
+    """A deterministic ~1 MiB web server access log: the kind of text that gets archived."""
+    rng = random.Random(2)
+    paths = ('/', '/index.php', '/wp-login.php', '/api/v1/items', '/static/app.css', '/static/app.js', '/images/logo.png')
+    agents = ('Mozilla/5.0 (X11; Linux x86_64)', 'curl/8.5.0', 'Googlebot/2.1', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)')
+    return '\n'.join(
+        f'{rng.randint(1, 223)}.{rng.randint(0, 255)}.{rng.randint(0, 255)}.{rng.randint(1, 254)} - - '
+        f'[05/Dec/2026:12:{i // 140 % 60:02d}:{i % 60:02d} +0000] "GET {rng.choice(paths)}?id={rng.randint(1, 99999)} HTTP/1.1" '
+        f'{rng.choice((200, 200, 200, 301, 404, 500))} {rng.randint(200, 90000)} "-" "{rng.choice(agents)}"'
+        for i in range(8000)).encode()
+
+
+def compression(seconds, repeats):
+    """xz and bzip2 on a web log, as in backups and log rotation (zlib is measured separately)."""
+    method = 'xz-bzip2-weblog-v1'
+    lzma, missing = _optional('lzma', method)
+    if missing:
+        return missing
+    bz2, missing = _optional('bz2', method)
+    if missing:
+        return missing
+    data, half = _web_log(), seconds / 2
+
+    def once():
+        try:
+            return {'xz_bytes_per_second': _rate(lambda: lzma.compress(data), half, len(data)),
+                    'bzip2_bytes_per_second': _rate(lambda: bz2.compress(data), half, len(data))}
+        except lzma.LZMAError as exc:
+            raise RuntimeError(f'xz: {exc}') from exc
+
+    return measure(method, repeats, once, 'xz_bytes_per_second', version=clean(_python()))
+
+
+def web_app(seconds, repeats):
+    """Per request: parse a JSON body, route the path, validate, render HTML, encode JSON. Exploratory: bound by the
+    Python interpreter, so it is never published or ranked."""
+    import html, string
+    method = 'python-request-mix-v1'
+    routes = [re.compile(p) for p in (r'^/api/v1/users/(\d+)$', r'^/api/v1/orders/(\d+)/items$',
+                                      r'^/blog/(\d{4})/(\d{2})/([a-z0-9-]+)$', r'^/static/.+$', r'^/$')]
+    paths = ('/', '/api/v1/orders/4521/items', '/blog/2026/12/hello-world', '/api/v1/users/77', '/static/app.css')
+    body = json.dumps({'user': {'id': 77, 'name': 'Ada Lovelace', 'email': 'ada@example.com', 'tags': ['a', 'b', 'c']},
+                       'items': [{'sku': f'SKU-{i}', 'qty': i, 'price': i * 1.25} for i in range(20)]})
+    email = re.compile(r'^[\w.+-]+@[\w-]+(\.[\w-]+)+$')
+    page = string.Template('<html><head><title>$title</title></head><body><h1>$title</h1><p>$user</p><ul>$items</ul></body></html>')
+
+    def request(i):
+        path = paths[i % len(paths)]
+        route = next((r for r in routes if r.match(path)), None)
+        data = json.loads(body)
+        if not email.match(data['user']['email']):
+            raise ValueError('invalid e-mail address')
+        items = ''.join(f'<li>{html.escape(x["sku"])}: {x["qty"]} x {x["price"]:.2f}</li>' for x in data['items'])
+        return len(json.dumps({'route': route.pattern if route else None, 'html': page.substitute(
+            title=html.escape(path), user=html.escape(data['user']['name']), items=items)}))
+
+    def once():
+        start, n = time.perf_counter(), 0
+        while time.perf_counter() - start < seconds:
+            request(n)
+            n += 1
+        return {'requests_per_second': n / (time.perf_counter() - start)}
+
+    return measure(method, repeats, once, 'requests_per_second', version=clean(_python()))
+
+
+def _ping_pong(seconds):
+    """Two processes pass one byte back and forth; each trip is two messages and two wake-ups."""
+    to_child, from_child = os.pipe(), os.pipe()
+    pid = os.fork()
+    if pid == 0:  # child: echo until the parent closes its end
+        try:
+            os.close(to_child[1])
+            os.close(from_child[0])
+            while os.read(to_child[0], 1):
+                os.write(from_child[1], b'x')
+        finally:
+            os._exit(0)
+    os.close(to_child[0])
+    os.close(from_child[1])
+    try:
+        trips, start = 0, time.perf_counter()
+        while time.perf_counter() - start < seconds:
+            os.write(to_child[1], b'x')
+            if not os.read(from_child[0], 1):
+                raise RuntimeError('helper process exited')
+            trips += 1
+        return 2 * trips / (time.perf_counter() - start)
+    finally:
+        os.close(to_child[1])
+        os.close(from_child[0])
+        os.waitpid(pid, 0)
+
+
+def process_spawn(seconds, repeats):
+    """Starting short-lived programs (CGI, shell scripts, cron jobs) and waking another process. Exploratory."""
+    method = 'spawn-true-and-pipe-pingpong-v1'
+    true = shutil.which('true')
+    if not true or not hasattr(os, 'fork'):
+        return skipped(method, 'not_supported_here')
+    half = seconds / 2
+
+    def spawn():
+        quiet = {'stdin': subprocess.DEVNULL, 'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL, 'check': True}
+        return _rate(lambda: subprocess.run([true], **quiet), half)
+
+    return measure(method, repeats, lambda: {'processes_per_second': spawn(), 'messages_per_second': _ping_pong(half)},
+                   'processes_per_second')
+
+
+def sysbench_sustained(seconds, slices, threads):
+    """The same all-thread prime test run back to back; a drop at the end shows throttling or a busy neighbour."""
+    method = 'sysbench-cpu-prime20000-sustained-v1'
+    if not shutil.which('sysbench'):
+        return skipped(method, 'sysbench_not_installed')
+    cmd = ['sysbench', 'cpu', f'--threads={threads}', f'--time={seconds}', '--cpu-max-prime=20000', 'run']
+    try:
+        rates = [parse_sysbench_cpu(execute(cmd, seconds + 30))['events_per_second'] for _ in range(slices)]
+    except FAILURES as exc:
+        return {'status': 'failed', 'method': method, 'reason': str(exc)[:300]}
+    first, last = statistics.mean(rates[:2]), statistics.mean(rates[-2:])
+    return {'status': 'ok', 'method': method, 'command': cmd, 'tool_version': tool_version('sysbench'), 'samples': rates,
+            'values': {'sustained_fraction': last / first if first else 0.0, 'first_events_per_second': first,
+                       'last_events_per_second': last},
+            'coefficient_of_variation': statistics.pstdev(rates) / statistics.mean(rates) if statistics.mean(rates) else 0.0}
+
+
 # ---- Disk ------------------------------------------------------------------------------------
 
 def _fio_side(side):
@@ -169,11 +447,7 @@ def parse_fio(obj, rw):
     return _fio_side(job['write' if 'write' in rw else 'read'])
 
 
-def fio(directory, name, seconds, size_mib, repeats):
-    rw, block = FIO_TESTS[name]
-    method = 'fio-randrw-4k-70read-q1-v1' if rw == 'randrw' else 'fio-q1-direct-v1'
-    if not directory:
-        return skipped(method, 'disk_opt_in_required')
+def scratch_root(directory):
     given = pathlib.Path(directory)
     if given.is_symlink():
         raise ValueError('disk-dir must not be a symlink')
@@ -181,6 +455,15 @@ def fio(directory, name, seconds, size_mib, repeats):
     # fio splits --filename on ':' and would write somewhere else.
     if not root.is_dir() or ':' in str(root):
         raise ValueError('disk-dir must be a directory without ":" in its path')
+    return root
+
+
+def fio(directory, name, seconds, size_mib, repeats):
+    rw, block = FIO_TESTS[name]
+    method = 'fio-randrw-4k-70read-q1-v1' if rw == 'randrw' else 'fio-q1-direct-v1'
+    if not directory:
+        return skipped(method, 'disk_opt_in_required')
+    root = scratch_root(directory)
     if shutil.disk_usage(root).free < max(1073741824, size_mib * 1048576 * 4):
         return skipped(method, 'insufficient_free_space')
     if not shutil.which('fio'):

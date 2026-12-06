@@ -13,10 +13,11 @@ let CITIES = {}, METRIC_NAMES = {}, VALUE_NAMES = {};
 const named = fetch('/static/names.json').then(r => r.json())
   .then(n => { ({ cities: CITIES, metrics: METRIC_NAMES, values: VALUE_NAMES } = n); }).catch(() => {});
 const CATEGORIES = [
-  ['cpu', 'CPU', 'cpu_openssl_aes256gcm.bytes_per_second', 'Prime-number maths on one thread and all of them (sysbench), AES-256-GCM encryption (OpenSSL), zlib compression, and the time the host takes away from your server.'],
+  ['cpu', 'CPU', 'cpu_openssl_aes256gcm.bytes_per_second', 'Prime-number maths on one thread and all of them (sysbench), AES-256-GCM encryption (OpenSSL), zlib compression, the time the host takes away from your server, and whether speed holds up over a longer run.'],
   ['memory', 'Memory', 'memory_sysbench_read.mib_per_second', 'Sequential read and write (sysbench). The extended profile adds copy speed and latency (tinymembench).'],
-  ['disk', 'Disk', 'disk_randread_4k.iops', 'Random and sequential fio tests with latency percentiles. They only run in a scratch directory you choose.'],
+  ['disk', 'Disk', 'disk_randread_4k.iops', 'Random and sequential fio tests with latency percentiles. They only run in a scratch directory you choose, as do the database commits under Workloads.'],
   ['network', 'Network', 'network_public_nyc_tcp_download_ipv4.bits_per_second', 'iperf3 against fixed public servers in New York, Los Angeles, Amsterdam and Singapore, with UDP via Ashburn, Los Angeles and Amsterdam. Opt-in, because it uses a lot of data.'],
+  ['workload', 'Workloads', 'workload_sqlite_queries.lookups_per_second', 'Stand-ins for what servers do: database queries and commits that must reach the disk (SQLite), the cryptography behind each new HTTPS connection (OpenSSL), and log and backup compression. Small programs of our own, not the real database or web server.'],
 ];
 
 function metricName(name) {
@@ -72,6 +73,7 @@ function format(key, value) {
   if (key.endsWith('fraction')) return `${n(value * 100, 3)} %`;
   if (key.endsWith('percent')) return `${n(value, 3)} %`;
   if (key.endsWith('iops')) return `${n(value, 0)} IOPS`;
+  if (key.endsWith('events_per_second')) return `${n(value)} events/s`;
   if (key.endsWith('_per_second')) return `${n(value)} ${key.split('_')[0]}/s`;
   return n(value);
 }

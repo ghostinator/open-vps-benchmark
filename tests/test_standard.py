@@ -155,6 +155,100 @@ class Parsers(unittest.TestCase):
             self.assertRaises(ValueError, standard.fio, str(link), 'disk_randread_4k', 1, 8, 1)
 
 
+# `openssl speed -mr` writes these lines to stderr. Copied from real runs: OpenSSL 3.5.10 (Debian 13) and 4.1.1 (macOS, Homebrew).
+OPENSSL_35 = ('+DTP:2048:private:rsa sign:1\n+R1:1968:2048:1.00\n+DTP:2048:public:rsa verify:1\n+R2:88050:2048:1.00\n'
+              '+DTP:256:sign:ecdsa:1\n+R7:88508:256:1.00\n+DTP:256:verify:ecdsa:1\n+R8:28150:256:1.00\n'
+              '+DTP:253::ecdh:1\n+R9:54748:253:1.00\n+DTP:rsa2048:signs:1\n+R19:2829:rsa2048:1.00\n'
+              '+F2:2:2048:1968.000000:88050.000000\n')
+OPENSSL_41 = ('+DTP:2048:private:rsa sign:1\n+R1:3195:2048:1.00\n+DTP:256:sign:prime256v1:1\n+R7:96217:prime256v1:1.01\n'
+              '+DTP:253::X25519:1\n+R9:55559:X25519:1.01\n+DTP:rsa2048:signs:1\n+R19:2780:rsa2048:1.01\n')
+# OpenSSL 3.0.13 (Ubuntu 24.04): the RSA lines are labelled 'rsa', not 'rsa sign'.
+OPENSSL_30 = ('+DTP:2048:private:rsa:2\n+R1:5880:2048:2.00\n+DTP:2048:public:rsa:2\n+R2:234096:2048:2.00\n'
+              '+DTP:256:sign:ecdsa:2\n+R5:188573:256:2.00\n+DTP:256:verify:ecdsa:2\n+R6:62144:256:2.00\n'
+              '+DTP:253::ecdh:2\n+R7:111018:253:2.00\n')
+SYSBENCH_TEXT = 'CPU speed:\n    events per second: {}\n'
+
+
+class Workloads(unittest.TestCase):
+    def test_openssl_asymmetric_parses_both_layouts_and_rejects_the_rest(self):
+        a, b = standard.parse_openssl_asymmetric(OPENSSL_35), standard.parse_openssl_asymmetric(OPENSSL_41)
+        self.assertEqual(standard.parse_openssl_asymmetric(OPENSSL_30), {
+            'signatures_rsa2048_per_second': 2940.0, 'signatures_ecdsa_p256_per_second': 94286.5,
+            'exchanges_x25519_per_second': 55509.0})
+        self.assertEqual(set(a), set(standard.TLS_VALUES))
+        self.assertAlmostEqual(a['signatures_rsa2048_per_second'], 1968.0)  # not the later 'rsa decrypt' line (2731)
+        self.assertAlmostEqual(b['exchanges_x25519_per_second'], 55559 / 1.01)
+        self.assertRaises(ValueError, standard.parse_openssl_asymmetric, '+F2:2:2048:1968.000000\n')
+        self.assertRaises(ValueError, standard.parse_openssl_asymmetric, OPENSSL_35.replace('+R9:54748:253:1.00\n', ''))
+
+    def test_libressl_is_skipped_not_failed(self):
+        with mock.patch.object(standard.shutil, 'which', return_value='/usr/bin/openssl'), \
+                mock.patch.object(standard, 'tool_version', return_value='LibreSSL 3.3.6'):
+            self.assertEqual(standard.openssl_tls_signing(2, 1)['reason'], 'openssl_not_supported')
+
+    def test_every_workload_reports_exactly_the_registered_values(self):
+        records = {'workload_sqlite_queries': standard.sqlite_queries(0.2, 1), 'workload_compression': standard.compression(0.2, 1),
+                   'workload_web_app': standard.web_app(0.2, 1), 'workload_process_spawn': standard.process_spawn(0.2, 1)}
+        with tempfile.TemporaryDirectory() as d:
+            records['workload_sqlite_commits'] = standard.sqlite_commits(d, 0.2, 1)
+            self.assertEqual(list(pathlib.Path(d).iterdir()), [], 'scratch files must be removed')
+        for name, record in records.items():
+            self.assertEqual(record['status'], 'ok', (name, record))
+            self.assertEqual(set(record['values']), set(METRICS[name]['values']), name)
+            self.assertEqual(record['method'], METRICS[name]['method'], name)
+            self.assertTrue(all(v > 0 for v in record['values'].values()), name)
+        from tests.sample import result
+        data = result()
+        data['metrics'] = records
+        Result.model_validate(data)  # the server accepts what the client produces
+        self.assertEqual(standard.parse_openssl_asymmetric(OPENSSL_35).keys(), set(METRICS['workload_tls_signing']['values']))
+
+    def test_private_and_public_workloads(self):
+        self.assertFalse(any(METRICS[n]['public'] for n in ('workload_web_app', 'workload_process_spawn')))
+        self.assertTrue(all(METRICS[n]['ranked'] for n in ('workload_sqlite_queries', 'workload_sqlite_commits',
+                                                           'workload_tls_signing', 'workload_compression', 'cpu_sustained')))
+
+    def test_commits_need_opt_in_and_a_safe_directory(self):
+        self.assertEqual(standard.sqlite_commits(None, 1, 1)['reason'], 'disk_opt_in_required')
+        with tempfile.TemporaryDirectory() as d:
+            link = pathlib.Path(d) / 'link'
+            link.symlink_to(d)
+            self.assertRaises(ValueError, standard.sqlite_commits, str(link), 1, 1)
+            with mock.patch.object(standard.shutil, 'disk_usage', return_value=mock.Mock(free=1000)):
+                self.assertEqual(standard.sqlite_commits(d, 1, 1)['reason'], 'insufficient_free_space')
+
+    def test_missing_standard_library_module_skips_the_test(self):
+        real = standard.importlib.import_module
+
+        def without(name):
+            if name in ('sqlite3', 'lzma'):
+                raise ImportError(name)
+            return real(name)
+
+        with mock.patch.object(standard.importlib, 'import_module', without), tempfile.TemporaryDirectory() as d:
+            self.assertEqual(standard.sqlite_queries(1, 1)['reason'], 'sqlite3_not_available')
+            self.assertEqual(standard.sqlite_commits(d, 1, 1)['reason'], 'sqlite3_not_available')
+            self.assertEqual(standard.compression(1, 1)['reason'], 'lzma_not_available')
+
+    def test_sustained_compares_the_end_with_the_start(self):
+        rates = iter(SYSBENCH_TEXT.format(r) for r in (100, 100, 90, 80, 60, 60))
+        with mock.patch.object(standard.shutil, 'which', return_value='/usr/bin/sysbench'), \
+                mock.patch.object(standard, 'execute', lambda *_: next(rates)), mock.patch.object(standard, 'tool_version', return_value='sysbench 1.0'):
+            record = standard.sysbench_sustained(5, 6, 4)
+        self.assertEqual(record['values'], {'sustained_fraction': 0.6, 'first_events_per_second': 100.0, 'last_events_per_second': 60.0})
+        self.assertEqual(record['samples'], [100.0, 100.0, 90.0, 80.0, 60.0, 60.0])
+        self.assertEqual(set(record['values']), set(METRICS['cpu_sustained']['values']))
+        with mock.patch.object(standard.shutil, 'which', return_value='/usr/bin/sysbench'), \
+                mock.patch.object(standard, 'execute', side_effect=RuntimeError('boom')):
+            self.assertEqual(standard.sysbench_sustained(5, 6, 4)['status'], 'failed')
+
+    def test_ping_pong_leaves_no_helper_process_behind(self):
+        import os
+        self.assertGreater(standard._ping_pong(0.1), 0)
+        with self.assertRaises(ChildProcessError):
+            os.waitpid(-1, os.WNOHANG)
+
+
 class Privacy(unittest.TestCase):
     def test_public_view_drops_private_fields(self):
         from tests.sample import result

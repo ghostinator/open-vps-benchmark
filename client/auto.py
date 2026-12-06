@@ -13,7 +13,8 @@ from api import summary  # noqa: E402
 
 SERVER = 'https://vpsbench.sanluisvalley.industries'
 UNIT = 'open-vps-benchmark'
-HEADLINE = ('events_per_second', 'bytes_per_second', 'mib_per_second', 'bits_per_second', 'iops', 'read_iops', 'write_iops',
+HEADLINE = ('sustained_fraction', 'lookups_per_second', 'commits_per_second', 'signatures_rsa2048_per_second',
+            'xz_bytes_per_second', 'events_per_second', 'bytes_per_second', 'mib_per_second', 'bits_per_second', 'iops', 'read_iops', 'write_iops',
             'jitter_ms', 'lost_percent')
 
 
@@ -89,7 +90,7 @@ def headline(result, public_url=None):
     who = ', '.join(filter(None, (summary.unlinkable(result.get('provider')), summary.unlinkable(result.get('region')))))
     lines = [f'Open VPS Benchmark: {who or socket.gethostname()} ({result.get("profile")} profile)']
     for name, values in summary.measured(result):
-        if name in ('cpu_python_sha256', 'memory_page_touch'):  # exploratory, not comparable
+        if name in ('cpu_python_sha256', 'memory_page_touch', 'workload_web_app', 'workload_process_spawn'):  # exploratory, not comparable
             continue
         keys = [k for k in HEADLINE if k in values] or sorted(values)[:1]
         shown = ', '.join(summary.amount(k, values[k]) + (f' {k.split("_")[0]}' if k in ('read_iops', 'write_iops', 'lost_percent') else '')

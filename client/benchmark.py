@@ -8,12 +8,13 @@ import standard
 DISK_QUICK = ('disk_randread_4k', 'disk_randwrite_4k', 'disk_randrw_4k')
 DISK_STANDARD = DISK_QUICK + ('disk_read_1m', 'disk_write_1m')
 PROFILES = {
-    'quick': {'seconds': 2, 'repeats': 3, 'disk_mib': 64, 'memory_mib': 32, 'disk': DISK_QUICK, 'udp': False, 'tinymembench': False},
-    'standard': {'seconds': 5, 'repeats': 3, 'disk_mib': 128, 'memory_mib': 64, 'disk': DISK_STANDARD, 'udp': True, 'tinymembench': False},
-    'extended': {'seconds': 15, 'repeats': 5, 'disk_mib': 256, 'memory_mib': 128, 'disk': DISK_STANDARD + ('disk_randread_64k',), 'udp': True, 'tinymembench': True},
+    'quick': {'seconds': 2, 'repeats': 3, 'disk_mib': 64, 'memory_mib': 32, 'disk': DISK_QUICK, 'udp': False, 'tinymembench': False, 'sustained': 0, 'workload_repeats': 1},
+    'standard': {'seconds': 5, 'repeats': 3, 'disk_mib': 128, 'memory_mib': 64, 'disk': DISK_STANDARD, 'udp': True, 'tinymembench': False, 'sustained': 6, 'workload_repeats': 3},
+    'extended': {'seconds': 15, 'repeats': 5, 'disk_mib': 256, 'memory_mib': 128, 'disk': DISK_STANDARD + ('disk_randread_64k',), 'udp': True, 'tinymembench': True, 'sustained': 6, 'workload_repeats': 5},
 }
 LIMITATIONS = ['Results are self-reported and unverified',
-               'cpu_python_sha256 and memory_page_touch are exploratory and not comparable across systems',
+               'cpu_python_sha256, memory_page_touch, workload_web_app and workload_process_spawn are exploratory and not comparable across systems',
+               'Workload tests are small stand-ins written for this project, not the real database, web server or mail software; SQLite commits depend on the scratch directory',
                'Memory latency only in the extended profile with tinymembench; neither memory tool is STREAM',
                'Disk tests may affect production I/O and see provider caches',
                'Results from --network-host are not comparable across endpoints; public-server results only within one location and are noisy',
@@ -137,6 +138,17 @@ def collect(a, cfg):
     }
     if cfg['tinymembench']:
         metrics['memory_tinymembench'] = standard.tinymembench()
+    if cfg['sustained']:
+        metrics['cpu_sustained'] = standard.sysbench_sustained(s, cfg['sustained'], os.cpu_count() or 1)
+    w = cfg['workload_repeats']  # one pass in quick keeps it quick
+    metrics.update({
+        'workload_sqlite_queries': standard.sqlite_queries(s, w),
+        'workload_sqlite_commits': standard.sqlite_commits(a.disk_dir, s, w),
+        'workload_tls_signing': standard.openssl_tls_signing(s, w),
+        'workload_compression': standard.compression(s, w),
+        'workload_web_app': standard.web_app(s, w),
+        'workload_process_spawn': standard.process_spawn(s, w),
+    })
     for name in cfg['disk']:
         metrics[name] = standard.fio(a.disk_dir, name, s, cfg['disk_mib'], n)
     host, port = a.network_host, a.network_port
@@ -165,7 +177,7 @@ def parser():
     p.add_argument('--detect-network', action='store_true',
                    help="Explicit opt-in: ask RIPEstat (stat.ripe.net) which network this machine's public IP belongs to. "
                         'RIPE NCC sees the address; only the AS number and operator name are saved')
-    p.add_argument('--disk-dir', help='Explicit opt-in to bounded-size fio writes in this directory')
+    p.add_argument('--disk-dir', help='Explicit opt-in to bounded-size fio and SQLite writes in this directory')
     p.add_argument('--network-host', help='Explicit opt-in to iperf3 traffic to this server (you must be authorized)')
     p.add_argument('--network-port', type=int, default=5201)
     p.add_argument('--network-ipv6', action='store_true', help='Also run iperf3 over IPv6')

@@ -6,7 +6,9 @@ Local-first VPS benchmarking with consented private uploads, anonymous publicati
 ## Run a benchmark (local only)
 
 Python 3.9+ and no packages. `openssl`, `sysbench`, `fio`, `iperf3` and (extended profile, adds several minutes)
-`tinymembench` are used if installed; nothing is installed for you.
+`tinymembench` are used if installed; nothing is installed for you. Besides the basic tests there are
+workload-shaped ones (SQLite queries and commits, HTTPS handshake cryptography, log compression, web-request handling,
+starting programs) and a sustained-speed test. Without `--disk-dir`, disk and SQLite-commit tests are skipped.
 
 ```bash
 python3 client/benchmark.py --accept-impact --output result.json

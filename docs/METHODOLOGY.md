@@ -10,7 +10,11 @@ All results are **self-reported and unverified**. The client runs on a machine t
 | standard | 5 | 3 | 128 MiB | quick + read 1m, write 1m | yes |
 | extended | 15 | 5 | 256 MiB | standard + randread 64k | yes |
 
-Only `extended` also runs tinymembench (once, several minutes).
+Only `extended` also runs tinymembench (once, several minutes). `standard` and `extended` also run `cpu_sustained`:
+six back-to-back all-thread sysbench runs of one sample length each (30 s and 90 s). Every profile runs the workload
+tests below, spending half a sample's seconds on each part, in one pass for `quick`, 3 for `standard` and 5 for
+`extended` (`workload_tls_signing` never more than 3). Added run time: `quick` about 25 s (measured on a Mac), `standard`
+about 2.5 minutes and `extended` about 8 minutes (calculated from the sample lengths, not measured), including `cpu_sustained`.
 
 `cpu_python_sha256` always takes 3 samples. Each record stores the median of every value, the samples of the
 primary value, their coefficient of variation (population standard deviation / mean), the tool version and the
@@ -25,6 +29,13 @@ recorded across the whole run, as are the hottest thermal zone before and after 
 | cpu_sysbench_single / multi | sysbench-cpu-prime20000-v1 | `sysbench cpu --threads=1\|nproc --time=S --cpu-max-prime=20000 run` | events/s |
 | cpu_openssl_aes256gcm | openssl-aes256gcm-16k-v1 | `openssl speed -mr -elapsed -seconds S -bytes 16384 -evp aes-256-gcm` (single process) | bytes/s |
 | cpu_zlib | zlib-level6-v1 | Python `zlib.compress(level=6)` on a fixed pseudo-random word corpus (seed 1), one thread | input bytes/s |
+| cpu_sustained | sysbench-cpu-prime20000-sustained-v1 | six consecutive `sysbench cpu --threads=<all> --time=S --cpu-max-prime=20000 run`, no repeats | last two slices / first two slices (`sustained_fraction`), plus both averages in events/s; the six rates are the samples |
+| workload_sqlite_queries | sqlite-memory-queries-v1 | Python `sqlite3`, `:memory:`, 20,000 users and 100,000 orders (seed 3). Lookups: one statement doing 50,000 primary-key lookups. Aggregates: join of orders to users over 400 users with count and sum, one statement per query | lookups/s; aggregate queries/s |
+| workload_sqlite_commits | sqlite-wal-full-sync-commit-v1 | in a scratch directory under `--disk-dir`: `journal_mode=WAL`, `synchronous=FULL`, `fullfsync=ON` (macOS), then repeatedly `BEGIN IMMEDIATE`, insert a 200-byte row, `COMMIT` | commits/s; commit latency p50, p99 |
+| workload_tls_signing | openssl-speed-tls-handshake-ops-v1 | `openssl speed -mr -elapsed -seconds 1 rsa2048 ecdsap256 ecdhx25519` (single process, at most 3 passes), read from the `+DTP`/`+R` lines | RSA-2048 and ECDSA P-256 signatures/s, X25519 exchanges/s |
+| workload_compression | xz-bzip2-weblog-v1 | Python `lzma.compress` (preset 6) and `bz2.compress` (level 9) of a fixed 1.2 MiB generated web access log (seed 2) | input bytes/s |
+| workload_web_app (exploratory, private) | python-request-mix-v1 | per request: `json.loads` of a 1 KB body, route match over 5 patterns, e-mail regex, escape and template 20 rows, `json.dumps` | requests/s |
+| workload_process_spawn (exploratory, private) | spawn-true-and-pipe-pingpong-v1 | `subprocess.run(['true'])`; and one byte passed back and forth between two forked processes over pipes | programs/s; messages/s (two per round trip) |
 | memory_sysbench_read / write | sysbench-memory-seq-1m-v1 | `sysbench memory --threads=1 --time=S --memory-block-size=1M --memory-total-size=1024T --memory-oper=read\|write --memory-access-mode=seq run` | MiB/s |
 | memory_tinymembench (extended only) | tinymembench-v1 | `tinymembench` (no options; internal repetition) | `standard memcpy` and `standard memset` bytes/s; single and dual random-read time **added beyond L1** for a 64 MiB buffer, normal pages |
 | disk_* | fio-q1-direct-v1 | `fio --name=ovb --filename=<scratch>/fio.dat --size=N --rw=R --bs=B --ioengine=sync --direct=1 --iodepth=1 --numjobs=1 --time_based=1 --runtime=S --group_reporting=1 --output-format=json --eta=never` | IOPS, bandwidth, completion latency p50/p95/p99 |
@@ -41,6 +52,23 @@ recorded across the whole run, as are the hottest thermal zone before and after 
 | yabs (private) | yabs-system-info-only-v1 | `yabs.sh -f -i -g -n -w out.json` from a local script matching `--yabs-sha256` | system information |
 
 Changing a command or parser requires a new method version in `client/standard.py` and `api/models.py`.
+
+## Workload tests
+
+The `workload_*` tests are small programs written for this project that do what a server does: answer database
+queries, commit transactions to disk, set up HTTPS connections, compress logs, handle web requests, start programs.
+They are stand-ins for the real PostgreSQL, nginx or mail software, not measurements of them. Using SQLite and
+Python's standard library means no extra package and the same code everywhere.
+
+* `workload_sqlite_commits` is a storage test as much as a database one: every commit waits for the disk. It writes
+  a few megabytes to a scratch directory under `--disk-dir` and removes it. On tmpfs or a ramdisk the commit rate is
+  meaningless, as with fio. It needs the same 1 GiB of free space as the fio tests.
+* The SQLite and Python versions are stored as each record's tool version; different SQLite builds differ by tens of
+  percent.
+* `workload_web_app` and `workload_process_spawn` depend on the Python interpreter and the operating system image, so
+  like `cpu_python_sha256` they stay in your own report and are never published or ranked.
+* `workload_tls_signing` parses OpenSSL 3.0.13 (Ubuntu 24.04), 3.5.10 (Debian 13) and 4.1.1 (macOS, Homebrew). LibreSSL
+  is skipped; an unrecognised layout is recorded as failed.
 
 ## Public network servers
 
@@ -80,6 +108,8 @@ Replacing a server changes its operator tag in the method version, so old and ne
   Source: [RIPEstat](https://stat.ripe.net/), RIPE NCC, under its
   [terms](https://www.ripe.net/about-us/legal/ripestat-service-terms-and-conditions): attribution is required, and
   commercial use or redistribution needs RIPE NCC's written permission.
+* `cpu_sustained` shows throttling and noisy neighbours over 30 to 90 seconds. It does not drain the CPU credits of
+  burstable plans, which can last much longer; a ratio near 100% does not prove a plan is unthrottled.
 * Ranking does not separate tool builds: OpenSSL releases, CPU features and zlib vs zlib-ng change results.
   The tool version is published next to each result.
 * fio files are small and queue depth is 1; hypervisor or controller caches can dominate. Not a durability or

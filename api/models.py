@@ -45,6 +45,18 @@ METRICS = {
     'network_dns': _m('dns-getaddrinfo-v1', {'resolve_ms': DOWN}, False),
     'network_tls': _m('tls-handshake-v1', {'handshake_ms': DOWN}, False),
     'cpu_steal': _m('proc-stat-systemwide-v1', {'fraction': DOWN}),
+    'cpu_sustained': _m('sysbench-cpu-prime20000-sustained-v1', {'sustained_fraction': UP, 'first_events_per_second': UP,
+                                                                 'last_events_per_second': UP}),
+    # Workload-shaped stand-ins. The two Python-bound ones stay private like cpu_python_sha256.
+    'workload_sqlite_queries': _m('sqlite-memory-queries-v1', {'lookups_per_second': UP, 'aggregates_per_second': UP}),
+    'workload_sqlite_commits': _m('sqlite-wal-full-sync-commit-v1', {'commits_per_second': UP, 'latency_p50_ns': DOWN,
+                                                                     'latency_p99_ns': DOWN}),
+    'workload_tls_signing': _m('openssl-speed-tls-handshake-ops-v1', {'signatures_rsa2048_per_second': UP,
+                                                                      'signatures_ecdsa_p256_per_second': UP,
+                                                                      'exchanges_x25519_per_second': UP}),
+    'workload_compression': _m('xz-bzip2-weblog-v1', {'xz_bytes_per_second': UP, 'bzip2_bytes_per_second': UP}),
+    'workload_web_app': _m('python-request-mix-v1', {'requests_per_second': UP}, False),
+    'workload_process_spawn': _m('spawn-true-and-pipe-pingpong-v1', {'processes_per_second': UP, 'messages_per_second': UP}, False),
     'yabs': _m('yabs-system-info-only-v1', {}, False),
 }
 # Mirrors PUBLIC_SERVERS and UDP_SERVERS in client/standard.py (a test keeps them in step; the server image has

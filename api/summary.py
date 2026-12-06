@@ -3,7 +3,7 @@ import json, re
 from pathlib import Path
 
 NAMES = json.loads((Path(__file__).parent / 'web' / 'names.json').read_text(encoding='utf-8'))  # shared with the web pages
-CATEGORIES = (('cpu', 'CPU'), ('memory', 'Memory'), ('disk', 'Disk'), ('network', 'Network'))
+CATEGORIES = (('cpu', 'CPU'), ('memory', 'Memory'), ('disk', 'Disk'), ('network', 'Network'), ('workload', 'Workloads'))
 
 
 def metric_name(name):
@@ -44,6 +44,8 @@ def amount(key, value):
         return n(value, 3, ' %')
     if key.endswith('iops'):
         return n(value, 0, ' IOPS')
+    if key.endswith('events_per_second'):
+        return n(value, unit=' events/s')
     if key.endswith('_per_second'):
         return n(value, unit=f" {key.split('_')[0]}/s")
     return n(value)
