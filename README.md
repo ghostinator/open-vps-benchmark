@@ -97,7 +97,9 @@ Repeated disk tests add write wear. Scheduled runs use the code in your clone; `
 ## Share it (optional, each step needs its own consent)
 
 Upload privately, then publish and/or request an e-mail report, from the web page or `client/manage.py`
-([docs/API.md](docs/API.md)).
+([docs/API.md](docs/API.md)). After an interactive upload the client prints a private management link
+(`/#/manage/...`) that shows your full results table and has the Publish, e-mail and Delete buttons; scheduled runs
+do not print it. On the private chart page, "Show" opens the full results table of any run.
 
 ## Run the server
 

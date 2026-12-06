@@ -120,6 +120,7 @@ def run(a, rest):
         step = 'Upload'
         try:
             manage.main(['upload', str(output), '--server', a.server, '--credentials', credentials, '--consent-upload',
+                         *(['--no-link'] if a.scheduled_run else []),
                          *(['--track-server', *(['--series-file', a.series_file] if a.series_file else [])] if a.track_server else [])])
             remote = lambda command, **extra: manage.remote(argparse.Namespace(command=command, credentials=credentials, **extra))
             if a.consent_publication:

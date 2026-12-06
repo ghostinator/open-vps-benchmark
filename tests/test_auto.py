@@ -69,6 +69,12 @@ class Auto(unittest.TestCase):
                 self.go(*incomplete)
             self.assertEqual(self.calls, [])
 
+    def test_scheduled_runs_keep_the_management_link_out_of_the_journal(self):
+        code, output = self.go('--consent-upload', '--scheduled-run')
+        self.assertEqual(code, 0, output)
+        self.assertNotIn('/#/manage', output)
+        self.assertNotIn(TOKEN, output)
+
     def test_upload_publish_email_and_messages_carry_no_secret(self):
         config = self.config(f'SLACK_WEBHOOK_URL={SECRET_URL}\nTEAMS_WEBHOOK_URL={SECRET_URL}\nDISCORD_WEBHOOK_URL={SECRET_URL}\n'
                              'TELEGRAM_BOT_TOKEN=123:abc\nTELEGRAM_CHAT_ID=42\n#NTFY_URL=https://off.invalid\n')
@@ -82,7 +88,8 @@ class Auto(unittest.TestCase):
             self.assertIn('/#/r/public-id', text)
             for secret in (TOKEN, '/#/manage', 'SECRET', 'a@example.com'):
                 self.assertNotIn(secret, text)
-        self.assertEqual(output.count(TOKEN), 1)  # only the private chart link printed on the console; never in a message above
+        self.assertEqual(output.count(TOKEN), 2)  # the management link and the chart link, printed on the console only; never in a message above
+        self.assertIn('/#/manage/abc/' + TOKEN, output)
         self.assertNotIn('SECRET-PATH', output)
         by_url = {url: data for url, data in self.sent if 'telegram' not in url}
         self.assertEqual(len(by_url), 1)  # same address for all three here; check shapes instead

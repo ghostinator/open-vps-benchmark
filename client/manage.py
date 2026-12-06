@@ -74,6 +74,8 @@ def upload(a):
     saved['id'] = reply['id']
     save_private(path, saved)
     print(f'Uploaded privately. Submission {saved["id"]}. Keep {path} secret: it is the only way to manage or delete it.')
+    if not a.no_link:
+        print(f'Manage, publish or delete in your browser (the link is a secret): {saved["server"]}/#/manage/{saved["id"]}/{saved["management_token"]}')
     if a.track_server:
         print(f'Private chart of this machine over time (the link is a secret): {saved["server"]}/#/series/{series_secret(a.series_file)}')
 
@@ -142,6 +144,7 @@ def main(argv=None):
     u.add_argument('--credentials')
     u.add_argument('--consent-upload', action='store_true')
     u.add_argument('--track-server', action='store_true', help='Group this machine\'s uploads with a secret kept on this machine, for a private chart')
+    u.add_argument('--no-link', action='store_true', help=argparse.SUPPRESS)  # scheduled runs: keep the management link out of the journal
     u.add_argument('--series-file', help='Where that secret is kept (default ~/.config/open-vps-benchmark/series-token)')
     u.set_defaults(run=upload)
     for name in ('show', 'status', 'publish', 'unpublish', 'delete', 'email', 'email-withdraw'):

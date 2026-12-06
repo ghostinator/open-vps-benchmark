@@ -89,6 +89,17 @@ const option = (value, selected, text = value) => h('option', { value, selected:
 const select = (name, options, value) => h('select', { name }, options.map(o => option(o, value)));
 const metricSelect = (metrics, value) => h('select', { name: 'metric' }, CATEGORIES.map(([id, label]) =>
   h('optgroup', { label }, metrics.filter(full => full.startsWith(id + '_')).map(full => option(full, value, testName(full))))));
+// Every measured test of one result, grouped by category: public pages, the manage page and the series page.
+function resultTables(metrics) {
+  const groups = {};
+  for (const [name, m] of Object.entries(metrics).filter(([, m]) => m.values && Object.keys(m.values).length)) {
+    (groups[categoryName(name)] ||= []).push([
+      h('div', {}, h('span', { class: 'who' }, metricName(name)), h('span', { class: 'spec' }, m.method), h('span', { class: 'spec' }, m.tool_version || '')),
+      h('ul', { class: 'values' }, Object.entries(m.values).map(([key, v]) => h('li', {}, h('span', {}, valueName(key)), h('strong', {}, format(key, v))))),
+      m.coefficient_of_variation != null ? `${(m.coefficient_of_variation * 100).toFixed(1)} %` : '—']);
+  }
+  return Object.entries(groups).map(([label, rows]) => h('section', {}, h('h2', {}, label), table(['Test, method and tool', 'Median', 'Variation'], rows, { class: 'detail' })));
+}
 const who = r => [r.provider || 'Unnamed provider', r.region].filter(Boolean).join(', ');
 const specs = r => [r.system.cpu_model || r.system.architecture,
   r.system.vcpu_count != null && `${r.system.vcpu_count} vCPU`, r.system.ram_gib != null && `${r.system.ram_gib} GiB RAM`].filter(Boolean).join(', ');
@@ -259,15 +270,8 @@ python3 client/benchmark.py --accept-impact --output result.json`;
 
   async r(id) {
     const r = await api(`/api/v1/public/${encodeURIComponent(id)}`);
-    const groups = {};
-    for (const [name, m] of Object.entries(r.metrics)) {
-      (groups[categoryName(name)] ||= []).push([
-        h('div', {}, h('span', { class: 'who' }, metricName(name)), h('span', { class: 'spec' }, m.method), h('span', { class: 'spec' }, m.tool_version || '')),
-        h('ul', { class: 'values' }, Object.entries(m.values).map(([key, v]) => h('li', {}, h('span', {}, valueName(key)), h('strong', {}, format(key, v))))),
-        m.coefficient_of_variation != null ? `${(m.coefficient_of_variation * 100).toFixed(1)} %` : '—']);
-    }
     return [h('h1', {}, who(r)), h('p', {}, specs(r)), network(r) && h('p', {}, network(r)), h('p', { class: 'muted' }, `Published result, ${r.profile} profile. Self-reported and unverified.`),
-      ...Object.entries(groups).map(([label, rows]) => h('section', {}, h('h2', {}, label), table(['Test, method and tool', 'Median', 'Variation'], rows, { class: 'detail' }))),
+      ...resultTables(r.metrics),
       h('p', {}, h('a', { href: `/api/v1/public/${encodeURIComponent(id)}` }, 'This result as JSON'))];
   },
 
@@ -366,6 +370,8 @@ python3 client/benchmark.py --accept-impact --output result.json`;
         }),
         action('Withdraw e-mail consent', async () => { await api(`${base}/email/withdraw`, { method: 'POST', token }); }, { class: 'quiet' }),
         status.emails.length ? table(['Report requested', 'State'], status.emails.map(e => [day(e.requested_at), e.state])) : null),
+      h('section', { class: 'panel' }, h('h2', {}, 'Your results'),
+        h('p', { class: 'muted' }, `${result.profile} profile. ${status.visibility === 'public' ? 'Published.' : 'Only you can see this until you publish.'}`), ...resultTables(result.metrics)),
       h('section', { class: 'panel' }, h('h2', {}, 'Private data'), h('details', {}, h('summary', {}, 'Show stored result'), h('pre', { class: 'json', tabindex: 0 }, JSON.stringify(result, null, 2)))),
       h('section', { class: 'panel danger-zone' }, h('h2', {}, 'Delete'),
         action('Delete permanently', async () => {
@@ -469,6 +475,7 @@ python3 client/benchmark.py --accept-impact --output result.json`;
     const metric = metricSelect(full, full.find(f => f.startsWith('cpu_')) || full[0]);
     const profile = h('select', { name: 'profile' }, profiles.map(p => h('option', { value: p }, p)));
     const area = h('div');
+    const detail = h('div');
     const visibility = Object.fromEntries(items.map(i => [i.id, i.visibility]));
     const draw = () => {
       const [name, key] = metric.value.split('.');
@@ -485,14 +492,16 @@ python3 client/benchmark.py --accept-impact --output result.json`;
       if (points.length > 1) chart.append(shape('text', { x: 780, y: 232, 'text-anchor': 'end' }, points.at(-1).day));
       const older = rows.length - points.length;
       area.replaceChildren(...[chart, older ? h('p', { class: 'muted' }, `${older} older result${older > 1 ? 's' : ''} used an earlier method version and ${older > 1 ? 'are' : 'is'} left out.`) : null,
-        table(['Date', 'Value', 'Result'], points.map(p => [p.day, format(key, p.v), visibility[p.id] === 'public' ? h('a', { href: `#/r/${p.id}` }, 'Public page') : 'Private']))].filter(Boolean));
+        table(['Date', 'Value', 'Result', 'All tests'], points.map(p => [p.day, format(key, p.v), visibility[p.id] === 'public' ? h('a', { href: `#/r/${p.id}` }, 'Public page') : 'Private',
+          action('Show', async () => { const run = items.find(i => i.id === p.id); detail.replaceChildren(h('h2', {}, `All tests, ${p.day}`), ...resultTables(run.metrics)); detail.scrollIntoView(); }, { class: 'quiet' })]))].filter(Boolean));
     };
     metric.addEventListener('change', draw);
     profile.addEventListener('change', draw);
     draw();
     return [h('h1', {}, 'This machine over time'),
       h('p', { class: 'muted' }, `${items.length} result${items.length > 1 ? 's' : ''}, private unless you published them. Keep this address secret: anyone with it can see these results.`),
-      h('div', { class: 'filters' }, field('Test', metric), field('Profile', profile)), area];
+      h('div', { class: 'filters' }, field('Test', metric), field('Profile', profile)), area,
+      h('p', { class: 'muted' }, 'To publish a run, open the management link printed when it was uploaded, or run: python3 client/manage.py publish --credentials FILE --consent-publication'), detail];
   },
 
   async methodology() {
