@@ -3,6 +3,22 @@
 Local-first VPS benchmarking with consented private uploads, anonymous publication and open methodology.
 **Pre-release:** launch work is still open. See [docs/STATUS.md](docs/STATUS.md) for what is tested.
 
+## Try it
+
+**<https://vpsbench.sanluisvalley.industries>** is a running instance: browse the rankings and methodology, or run the
+client and upload a result. Uploads are private until you publish them, and published results are anonymous and
+self-reported. [docs/PRIVACY.md](docs/PRIVACY.md) lists exactly what each consent flag sends.
+
+| | |
+|---|---|
+| [![Home page with the one-line command](docs/screenshots/home.png)](https://vpsbench.sanluisvalley.industries) | [![Rankings for one test, with provider and region filters](docs/screenshots/rankings.png)](https://vpsbench.sanluisvalley.industries/#/leaderboard) |
+| Home page: the command to run | Rankings: one test, one method, one profile |
+| [![A full result: CPU, disk, workloads and memory](docs/screenshots/result.png)](https://vpsbench.sanluisvalley.industries/#/recent) | [![One machine over time, with a test selector](docs/screenshots/series.png)](https://vpsbench.sanluisvalley.industries) |
+| A result page: every test with its method and variation | A private chart of one machine over time (`--track-server`) |
+
+The screenshots come from a local test server with made-up provider names. The result page is a real extended-profile
+run of a container on a Mac, relabelled as an example.
+
 ## Run a benchmark (local only)
 
 Python 3.9+ and no packages. `openssl`, `sysbench`, `fio`, `iperf3` and (extended profile, adds several minutes)
