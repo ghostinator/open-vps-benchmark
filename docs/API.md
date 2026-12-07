@@ -32,7 +32,7 @@ A missing submission, a wrong token and a missing header all return the same `40
 |---|---|
 | GET `/api/v1/public` | `limit` ≤100, `offset`, `profile`, `provider`, `region` |
 | GET `/api/v1/public/{public_id}` | |
-| GET `/api/v1/leaderboard` | without `metric`: recent publications. With `metric=name.value` and `profile` (ignored and optional for `network_public_*`): ranked |
+| GET `/api/v1/leaderboard` | without `metric`: recent publications. With `metric=name.value` and `profile` (ignored and optional for `network_public_*`; `across_profiles=true` ranks every profile together): ranked |
 | GET `/api/v1/history` | `metric`, `profile` (as above), optional `provider`, `region`; weekly count/median/min/max |
 | GET `/api/v1/compare` | `id` repeated 2–4 times |
 | GET `/api/v1/export.csv` | `limit` ≤1000, `offset`, filters; one row per value, including `network_asn` and `network_name` when present |

@@ -348,6 +348,9 @@ class Integration(unittest.TestCase):
             ids.append(self.publish(*self.upload(result(value, profile, provider))))
         query = '/api/v1/leaderboard?metric=cpu_openssl_aes256gcm.bytes_per_second&profile=quick'
         board = self.client.get(query).json()
+        every = self.client.get(query.replace('&profile=quick', '&across_profiles=true')).json()  # best across profiles, each row names its own
+        self.assertEqual([(e['value'], e['result']['profile']) for e in every['entries']], [(900, 'standard'), (300, 'quick'), (100, 'quick')])
+        self.assertIsNone(every['profile'])
         self.assertEqual([e['value'] for e in board['entries']], [300, 100])
         self.assertEqual([e['value'] for e in self.client.get(query + '&provider=alpha').json()['entries']], [100])
         history = self.client.get(query.replace('leaderboard', 'history')).json()

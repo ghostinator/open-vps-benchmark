@@ -49,8 +49,8 @@ Optional YABS integration needs a separately obtained, inspected local script an
 ## One command
 
 For Debian or Ubuntu with `git`. Everything runs locally unless a flag says otherwise; `--install-tools` installs the
-measuring tools from your distribution's packages (leave it out to install nothing). If you cloned already, drop the
-`git clone` part.
+measuring tools from your distribution's packages (leave it out to install nothing). If you cloned already, run
+`git -C open-vps-benchmark pull` instead of `git clone`: an old copy rejects newer flags such as `--track-server`.
 
 ```bash
 # Run locally

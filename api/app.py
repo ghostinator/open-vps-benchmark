@@ -448,10 +448,10 @@ def ranked_metric(metric):
     return name, key, spec
 
 
-def measured(metric, profile, provider, region):
+def measured(metric, profile, provider, region, across=False):
     """SQL for rows comparable on one metric: same method version, and same profile unless the test ignores it."""
     name, key, spec = ranked_metric(metric)
-    if spec['any_profile']:
+    if spec['any_profile'] or across:
         profile = None
     elif profile is None:
         raise HTTPException(422, 'Ranking requires a profile')
@@ -491,11 +491,11 @@ def public_result(pid: str):
 
 @app.get('/api/v1/leaderboard')
 def leaderboard(limit: int = Query(20, ge=1, le=100), metric: str | None = Query(None, max_length=80),
-                profile: ProfileName = None, provider: Name = None, region: Name = None):
+                profile: ProfileName = None, provider: Name = None, region: Name = None, across_profiles: bool = False):
     if metric is None:
         return listing(limit, 0, profile, provider, region)
-    sql, params, spec, direction = measured(metric, profile, provider, region)
-    profile = None if spec['any_profile'] else profile
+    sql, params, spec, direction = measured(metric, None if across_profiles else profile, provider, region, across_profiles)
+    profile = None if spec['any_profile'] or across_profiles else profile
     order = 'DESC' if direction == 'higher' else 'ASC'
     rows = many(f'{sql} ORDER BY value {order},published_at,id LIMIT %s', (*params, limit))
     return {'metric': metric, 'profile': profile, 'method': spec['method'], 'better': direction,

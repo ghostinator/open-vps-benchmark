@@ -188,10 +188,10 @@ const pages = {
     const origin = location.origin;
     let latest = null;
     try { latest = await api('/api/v1/public?limit=5'); } catch { /* The instructions still work; say so below. */ }
-    const run = `git clone ${REPO}.git
+    const run = `git -C open-vps-benchmark pull -q --ff-only 2>/dev/null || git clone -q ${REPO}.git
 cd open-vps-benchmark
 python3 client/benchmark.py --accept-impact --output result.json`;
-    const start = `git clone ${REPO}.git\nsh open-vps-benchmark/scripts/benchmark.sh`;
+    const start = `git -C open-vps-benchmark pull -q --ff-only 2>/dev/null || git clone -q ${REPO}.git\nsh open-vps-benchmark/scripts/benchmark.sh`;
     return [
       h('div', { class: 'hero' }, h('div', { class: 'wrap' },
         h('h1', {}, 'Open, repeatable benchmarks for virtual servers'),
@@ -251,18 +251,20 @@ python3 client/benchmark.py --accept-impact --output result.json`;
   leaderboard: (arg, query) => filtered('leaderboard', query, 'Rankings', async (state, params, ranked) => {
     if (!state.metric) {
       params.set('limit', '3');
+      params.delete('profile');
+      params.set('across_profiles', 'true');
       const sections = await Promise.all(OVERVIEW.map(async ([id, tests]) => {
         const rows = (await Promise.all(tests.filter(full => ranked.includes(full)).map(async full => {
           const data = await api(`/api/v1/leaderboard?${params}&metric=${encodeURIComponent(full)}`).catch(() => null);
           if (!data?.entries.length) return null;
           const key = full.split('.')[1];
-          return [h('a', { href: `#/leaderboard?${new URLSearchParams({ metric: full, profile: state.profile })}` }, testName(full).replace(/^[^:]+: /, '')),
-            h('ul', { class: 'values' }, data.entries.map(e => h('li', {}, h('span', {}, h('a', { href: `#/r/${e.id}` }, `${e.rank}. ${who(e.result)}`)), h('strong', {}, format(key, e.value)))))];
+          return [h('a', { href: `#/leaderboard?${new URLSearchParams({ metric: full, profile: data.entries[0].result.profile })}` }, testName(full).replace(/^[^:]+: /, '')),
+            h('ul', { class: 'values' }, data.entries.map(e => h('li', {}, h('span', {}, h('a', { href: `#/r/${e.id}` }, `${e.rank}. ${who(e.result)}`), h('span', { class: 'spec' }, e.result.profile)), h('strong', {}, format(key, e.value)))))];
         }))).filter(Boolean);
         return h('section', {}, h('h2', {}, CATEGORIES.find(c => c[0] === id)[1]),
-          rows.length ? table(['Test (full ranking)', 'Top results'], rows, { class: 'detail' }) : h('p', { class: 'muted' }, 'No published results for this kind of test and profile yet.'));
+          rows.length ? table(['Test (full ranking)', 'Top results'], rows, { class: 'detail' }) : h('p', { class: 'muted' }, 'No published results for this kind of test yet.'));
       }));
-      return [h('p', { class: 'muted' }, `The best three published results for the main tests of each kind, in the ${state.profile} profile (network tests rank across profiles). Choose a test above, or a test name below, for its full ranking. Results are self-reported and unverified.`), ...sections];
+      return [h('p', { class: 'muted' }, `The best three published results for the main tests of each kind, across all profiles, with the profile named beside each result. A test name opens its full ranking, which compares one profile at a time. Results are self-reported and unverified.`), ...sections];
     }
     params.set('limit', '100');
     const data = await api(`/api/v1/leaderboard?${params}`);
