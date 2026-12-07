@@ -93,7 +93,7 @@ const metricSelect = (metrics, value, blank) => h('select', { name: 'metric' }, 
 const OVERVIEW = [
   ['cpu', ['cpu_sysbench_multi.events_per_second', 'cpu_sysbench_single.events_per_second', 'cpu_openssl_aes256gcm.bytes_per_second']],
   ['memory', ['memory_sysbench_read.mib_per_second', 'memory_sysbench_write.mib_per_second']],
-  ['disk', ['disk_randread_4k.iops', 'disk_randwrite_4k.iops', 'disk_read_1m.bandwidth_bytes_per_second', 'disk_write_1m.bandwidth_bytes_per_second']],
+  ['disk', ['disk_randread_4k.iops', 'disk_randwrite_4k.iops', 'disk_syncwrite_4k.iops', 'disk_read_1m.bandwidth_bytes_per_second', 'disk_write_1m.bandwidth_bytes_per_second']],
   ['network', ['network_public_nyc_tcp_download_ipv4.bits_per_second', 'network_public_nyc_tcp_upload_ipv4.bits_per_second', 'network_public_ams_tcp_download_ipv4.bits_per_second']],
   ['workload', ['workload_sqlite_commits.commits_per_second', 'workload_nginx_static.requests_per_second', 'workload_postgresql.transactions_per_second', 'workload_redis.reads_per_second']]];
 // Every measured test of one result, grouped by category: public pages, the manage page and the series page.

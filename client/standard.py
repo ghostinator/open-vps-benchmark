@@ -10,7 +10,8 @@ import urllib.request, zlib
 # name -> (fio --rw, --bs)
 FIO_TESTS = {'disk_randread_4k': ('randread', '4k'), 'disk_randwrite_4k': ('randwrite', '4k'),
              'disk_randrw_4k': ('randrw', '4k'), 'disk_read_1m': ('read', '1m'), 'disk_write_1m': ('write', '1m'),
-             'disk_randread_64k': ('randread', '64k')}
+             'disk_randread_64k': ('randread', '64k'),
+             'disk_syncwrite_4k': ('syncwrite', '4k')}  # random 4K writes with fsync after each one (--fsync=1)
 FAILURES = (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError, KeyError, IndexError, TypeError, StopIteration)
 
 
@@ -694,8 +695,8 @@ def redis(seconds, repeats):
 
 # ---- Disk ------------------------------------------------------------------------------------
 
-def _fio_side(side):
-    percentiles = side.get('clat_ns', {}).get('percentile', {})
+def _fio_side(side, latency=None):
+    percentiles = (latency or side.get('clat_ns', {})).get('percentile', {})
     out = {'iops': float(side['iops']),
            'bandwidth_bytes_per_second': float(side['bw_bytes'] if 'bw_bytes' in side else side['bw'] * 1024)}
     for name, key in (('latency_p50_ns', '50.000000'), ('latency_p95_ns', '95.000000'), ('latency_p99_ns', '99.000000')):
@@ -710,6 +711,8 @@ def parse_fio(obj, rw):
         raise RuntimeError(f'fio job error {job["error"]}')
     if rw == 'randrw':
         return {f'{side}_{k}': v for side in ('read', 'write') for k, v in _fio_side(job[side]).items()}
+    if rw == 'syncwrite':  # the latency is the time the flush took, not the write
+        return _fio_side(job['write'], job['sync']['lat_ns'])
     return _fio_side(job['write' if 'write' in rw else 'read'])
 
 
@@ -726,7 +729,7 @@ def scratch_root(directory):
 
 def fio(directory, name, seconds, size_mib, repeats):
     rw, block = FIO_TESTS[name]
-    method = 'fio-randrw-4k-70read-q1-v1' if rw == 'randrw' else 'fio-q1-direct-v1'
+    method = {'randrw': 'fio-randrw-4k-70read-q1-v1', 'syncwrite': 'fio-fsync-write-4k-q1-v1'}.get(rw, 'fio-q1-direct-v1')
     if not directory:
         return skipped(method, 'disk_opt_in_required')
     root = scratch_root(directory)
@@ -735,11 +738,13 @@ def fio(directory, name, seconds, size_mib, repeats):
     if not shutil.which('fio'):
         return skipped(method, 'fio_not_installed')
     with tempfile.TemporaryDirectory(dir=root, prefix='.ovb-fio-') as tmp:
-        cmd = ['fio', '--name=ovb', f'--filename={pathlib.Path(tmp) / "fio.dat"}', f'--size={size_mib}m', f'--rw={rw}',
+        cmd = ['fio', '--name=ovb', f'--filename={pathlib.Path(tmp) / "fio.dat"}', f'--size={size_mib}m', f'--rw={"randwrite" if rw == "syncwrite" else rw}',
                f'--bs={block}', '--ioengine=sync', '--direct=1', '--iodepth=1', '--numjobs=1', '--time_based=1',
                f'--runtime={seconds}', '--group_reporting=1', '--output-format=json', '--eta=never']
         if rw == 'randrw':
             cmd.append('--rwmixread=70')
+        if rw == 'syncwrite':
+            cmd.append('--fsync=1')
         public = ['--filename=<scratch>/fio.dat' if a.startswith('--filename=') else a for a in cmd]
         primary = 'read_iops' if rw == 'randrw' else 'iops'
         record = measure(method, repeats, lambda: parse_fio(json.loads(execute(cmd, seconds + 90)), rw),

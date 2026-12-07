@@ -33,6 +33,7 @@
   "disk_read_1m": "Sequential read, 1M",
   "disk_write_1m": "Sequential write, 1M",
   "disk_randrw_4k": "Mixed 70% read, 4K",
+  "disk_syncwrite_4k": "Write flushed to disk, 4K",
   "network_tcp_upload_ipv4": "Own server, upload (IPv4)",
   "network_tcp_download_ipv4": "Own server, download (IPv4)",
   "network_tcp_upload_ipv6": "Own server, upload (IPv6)",

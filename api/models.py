@@ -37,6 +37,7 @@ METRICS = {
     'disk_read_1m': _m('fio-q1-direct-v1', _FIO),
     'disk_write_1m': _m('fio-q1-direct-v1', _FIO),
     'disk_randrw_4k': _m('fio-randrw-4k-70read-q1-v1', _MIXED),
+    'disk_syncwrite_4k': _m('fio-fsync-write-4k-q1-v1', _FIO),
     'network_tcp_upload_ipv4': _m('iperf3-tcp-single-stream-v1', _TCP, ranked=False),
     'network_tcp_download_ipv4': _m('iperf3-tcp-single-stream-v1', _TCP, ranked=False),
     'network_tcp_upload_ipv6': _m('iperf3-tcp-single-stream-v1', _TCP, ranked=False),

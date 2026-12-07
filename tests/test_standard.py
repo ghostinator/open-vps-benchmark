@@ -13,7 +13,8 @@ SYSBENCH_CPU = 'CPU speed:\n    events per second:  1234.56\n'
 SYSBENCH_MEM = 'Total operations: 10 ( 5.00 per second)\n\n102400.00 MiB transferred (10234.50 MiB/sec)\n'
 OPENSSL = '+H:16384\n+F:22:AES-256-GCM:2000000000.50\n'
 SIDE = {'iops': 100.0, 'bw': 400, 'bw_bytes': 409600, 'clat_ns': {'percentile': {'50.000000': 10, '95.000000': 20, '99.000000': 30}}}
-FIO = {'jobs': [{'error': 0, 'read': SIDE, 'write': {**SIDE, 'iops': 40.0}}]}
+FIO = {'jobs': [{'error': 0, 'read': SIDE, 'write': {**SIDE, 'iops': 40.0},
+                 'sync': {'lat_ns': {'percentile': {'50.000000': 1000, '95.000000': 2000, '99.000000': 3000}}}}]}
 # Lines copied from a real tinymembench 0.4.9 run (normal-page table first, huge-page table second).
 TINYMEMBENCH = ('tinymembench v0.4.9 (simple benchmark for memory throughput and latency)\n'
                 ' standard memcpy                                      :  29476.9 MB/s (1.6%)\n'
@@ -44,6 +45,8 @@ class Parsers(unittest.TestCase):
         self.assertEqual(standard.parse_fio(FIO, 'randwrite')['iops'], 40)
         mixed = standard.parse_fio(FIO, 'randrw')
         self.assertEqual((mixed['read_iops'], mixed['write_latency_p99_ns']), (100, 30))
+        flushed = standard.parse_fio(FIO, 'syncwrite')  # IOPS from the write side, latency from the flush
+        self.assertEqual((flushed['iops'], flushed['latency_p50_ns'], flushed['latency_p99_ns']), (40, 1000, 3000))
         self.assertRaises(RuntimeError, standard.parse_fio, {'jobs': [{'error': 5}]}, 'read')
 
     def test_rtt_ignored_off_linux(self):

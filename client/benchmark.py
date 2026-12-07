@@ -5,7 +5,7 @@ import argparse, datetime, hashlib, json, os, pathlib, platform, re, shutil, sub
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import standard
 
-DISK_QUICK = ('disk_randread_4k', 'disk_randwrite_4k', 'disk_randrw_4k')
+DISK_QUICK = ('disk_randread_4k', 'disk_randwrite_4k', 'disk_randrw_4k', 'disk_syncwrite_4k')
 DISK_STANDARD = DISK_QUICK + ('disk_read_1m', 'disk_write_1m')
 PROFILES = {
     'quick': {'seconds': 2, 'repeats': 3, 'disk_mib': 64, 'memory_mib': 32, 'disk': DISK_QUICK, 'udp': False, 'tinymembench': False, 'sustained': 0, 'workload_repeats': 1, 'servers': False},
