@@ -33,6 +33,7 @@ METRICS = {
     'memory_page_touch': _m('python-page-touch-v1', {'pages_per_second': UP}, False),
     'disk_randread_4k': _m('fio-q1-direct-v1', _FIO),
     'disk_randwrite_4k': _m('fio-q1-direct-v1', _FIO),
+    'disk_randread_4k_qd32': _m('fio-libaio-q32-direct-v1', _FIO),
     'disk_randread_64k': _m('fio-q1-direct-v1', _FIO),
     'disk_read_1m': _m('fio-q1-direct-v1', _FIO),
     'disk_write_1m': _m('fio-q1-direct-v1', _FIO),
@@ -154,11 +155,21 @@ class Result(Strict):
     system: System
     provider: PublicName | None = None
     region: PublicName | None = None
+    # What the submitter says they pay. Self-reported like everything else.
+    plan: PublicName | None = None
+    price_month: Annotated[float, Field(gt=0, le=1e8)] | None = None
+    currency: Text(3, r'^[A-Z]{3}$') | None = None
     load: Load | None = None
     tools: Annotated[dict[Literal['python', 'zlib', 'openssl', 'sysbench', 'fio', 'iperf3'], Version], Field(max_length=6)] = {}
     metrics: Annotated[dict[str, Metric], Field(max_length=len(METRICS))]
     consent: Consent | None = None
     limitations: Annotated[list[Annotated[str, Field(max_length=300)]], Field(max_length=12)] = []
+
+    @model_validator(mode='after')
+    def price_has_a_currency(self):
+        if (self.price_month is None) != (self.currency is None):
+            raise ValueError('price_month and currency go together')
+        return self
 
     @model_validator(mode='after')
     def registered_metrics_only(self):
@@ -193,6 +204,9 @@ def public_view(result: Result) -> dict:
         'verification': 'self_reported',
         'provider': result.provider or None,
         'region': result.region or None,
+        'plan': result.plan or None,
+        'price_month': result.price_month,
+        'currency': result.currency,
         'system': {'architecture': s.architecture, 'os': s.os, 'cpu_model': cpu_model, 'vcpu_count': s.vcpu_count,
                    # Rounded so exact memory size is not a machine fingerprint.
                    'ram_gib': round(s.ram_bytes / 2**30) if s.ram_bytes else None,

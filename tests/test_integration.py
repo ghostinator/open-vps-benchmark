@@ -367,6 +367,75 @@ class Integration(unittest.TestCase):
                     "metric=cpu_zlib.bytes_per_second'--&profile=quick", 'metric=cpu_zlib.bytes_per_second', 'limit=1000'):
             self.assertEqual(self.client.get('/api/v1/leaderboard?' + bad).status_code, 422, bad)
 
+    def ranked(self, extra='', metric='cpu_openssl_aes256gcm.bytes_per_second'):
+        reply = self.client.get(f'/api/v1/leaderboard?metric={metric}&profile=quick{extra}')
+        self.assertEqual(reply.status_code, 200, reply.text)
+        return [e['value'] for e in reply.json()['entries']]
+
+    def test_filters_by_machine_size(self):
+        for value, vcpus, gib in ((100, 1, 2), (200, 4, 8), (300, 8, 32)):
+            data = result(value)
+            data['system'].update(vcpu_count=vcpus, ram_bytes=gib * 2**30)
+            self.publish(*self.upload(data))
+        self.assertEqual(self.ranked('&vcpu=4'), [200])
+        self.assertEqual(self.ranked('&ram_min=8'), [300, 200])
+        self.assertEqual(self.ranked('&ram_max=8'), [200, 100])
+        self.assertEqual(self.ranked('&vcpu=8&ram_max=8'), [])
+        self.assertEqual(len(self.client.get('/api/v1/public?vcpu=1').json()), 1)
+        self.assertEqual(len(self.client.get('/api/v1/export.csv?ram_min=32').text.splitlines()), 2)
+        history = self.client.get('/api/v1/history?metric=cpu_openssl_aes256gcm.bytes_per_second&profile=quick&vcpu=1')
+        self.assertEqual(history.json()['points'][0]['count'], 1)
+        for bad in ('vcpu=0', 'vcpu=x', 'ram_min=-1'):
+            self.assertEqual(self.client.get('/api/v1/public?' + bad).status_code, 422, bad)
+
+    def test_a_tracked_machine_is_ranked_once_by_its_newest_upload(self):
+        series = secrets_token()
+        older = self.upload(result(900), series_token=series)
+        newer = self.upload(result(500), series_token=series)
+        self.publish(*newer)
+        self.publish(*older)  # publishing an old lucky run later must not bring it to the top
+        self.publish(*self.upload(result(100)))
+        self.assertEqual(self.ranked(), [500, 100])
+        self.assertEqual(self.ranked('&across_profiles=true'), [500, 100])
+        history = self.client.get('/api/v1/history?metric=cpu_openssl_aes256gcm.bytes_per_second&profile=quick').json()
+        self.assertEqual(history['points'][0]['count'], 3)  # history describes what was published
+        stored = hashlib.sha256(series.encode()).hexdigest()
+        with psycopg.connect(url(self.name, 'ovb_api')) as conn:  # the API role must not learn the chart hash
+            keys = [r[0] for r in conn.execute('SELECT machine FROM public_results').fetchall()]
+        shared = {k for k in keys if len(k) == 64}  # an untracked result's key is just its public id
+        self.assertEqual((len(shared), len(keys)), (1, 3))
+        self.assertNotIn(stored, shared)
+        for path in ('/api/v1/public', '/api/v1/export.csv', '/api/v1/leaderboard?metric=cpu_openssl_aes256gcm.bytes_per_second&profile=quick'):
+            text = self.client.get(path).text
+            for secret in (stored, *shared, 'machine'):
+                self.assertNotIn(secret, text, path)
+        self.client.delete(f'/api/v1/submissions/{newer[0]}', headers=newer[1])
+        self.assertEqual(self.ranked(), [900, 100])
+
+    def test_plan_and_price_are_published_and_rank_per_price(self):
+        for value, price, currency in ((100, 2, 'USD'), (300, 30, 'USD'), (900, 1, 'EUR'), (500, None, None)):
+            data = result(value)
+            if price:
+                data.update(plan='VPS 10', price_month=price, currency=currency)
+            self.publish(*self.upload(data))
+        reply = self.client.get('/api/v1/leaderboard?metric=cpu_openssl_aes256gcm.bytes_per_second&profile=quick&per_price=USD').json()
+        self.assertEqual([(e['value'], e['per_price']) for e in reply['entries']], [(100, 50), (300, 10)])
+        self.assertEqual(reply['per_price'], 'USD')
+        self.assertEqual((reply['entries'][0]['result']['plan'], reply['entries'][0]['result']['price_month'],
+                          reply['entries'][0]['result']['currency']), ('VPS 10', 2, 'USD'))
+        self.assertEqual(self.ranked(), [900, 500, 300, 100])
+        rows = list(csv.reader(io.StringIO(self.client.get('/api/v1/export.csv').text)))
+        columns = [rows[0].index(name) for name in ('plan', 'price_month', 'currency')]
+        self.assertIn(('VPS 10', '2.0', 'USD'), {tuple(r[i] for i in columns) for r in rows[1:]})
+        for bad in ('metric=disk_randread_4k.latency_p99_ns&profile=quick&per_price=USD',  # lower is better
+                    'metric=cpu_zlib.bytes_per_second&profile=quick&per_price=usd', 'per_price=USD'):
+            self.assertEqual(self.client.get('/api/v1/leaderboard?' + bad).status_code, 422, bad)
+
+    def test_plan_and_price_validation(self):
+        for change in ({'price_month': 5}, {'currency': 'USD'}, {'price_month': 0, 'currency': 'USD'},
+                       {'price_month': 5, 'currency': 'dollars'}, {'plan': 'see http://x.example'}, {'price_month': 1e9, 'currency': 'USD'}):
+            self.rejected(lambda data, change=change: data.update(change))
+
     def test_public_network_results_rank_per_location(self):
         ids = []
         for nyc, lax, profile in ((100e6, 900e6, 'quick'), (300e6, 50e6, 'extended')):
@@ -610,18 +679,20 @@ class Migrations(unittest.TestCase):
             migrate(name)
             self.assertEqual(psql(name, '-At', '-c', 'SELECT count(*) FROM benchmark_runs').strip(), '0')
             migrate(name)  # idempotent
+            psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '006_one_per_machine.down.sql'))
             psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '005_series_manage.down.sql'))
             psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '004_series.down.sql'))
             psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '003_admin.down.sql'))
             self.assertEqual(psql(name, '-At', '-c', "SELECT count(*) FROM pg_proc WHERE proname LIKE 'ovb\\_admin\\_%'").strip(), '0')
-            migrate(name)  # 003 to 005 again, then roll back all four
+            migrate(name)  # 003 to 006 again, then roll back all five
+            psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '006_one_per_machine.down.sql'))
             psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '005_series_manage.down.sql'))
             psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '004_series.down.sql'))
             psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '003_admin.down.sql'))
             psql(name, '--single-transaction', '-f', str(ROOT / 'db' / 'rollback' / '002_security.down.sql'))
             self.assertEqual(psql(name, '-At', '-c', "SELECT count(*) FROM pg_proc WHERE proname LIKE 'ovb\\_%'").strip(), '0')
             migrate(name)
-            self.assertEqual(psql(name, '-At', '-c', 'SELECT count(*) FROM schema_migrations').strip(), '5')
+            self.assertEqual(psql(name, '-At', '-c', 'SELECT count(*) FROM schema_migrations').strip(), '6')
         finally:
             psql('postgres', '-c', f'DROP DATABASE {name} WITH (FORCE)')
 

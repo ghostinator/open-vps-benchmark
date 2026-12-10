@@ -51,6 +51,14 @@ class Names(unittest.TestCase):
             self.assertIn(expected, body)
         self.assertNotIn('workload_', body)
 
+    def test_report_shows_the_claimed_plan_and_price(self):
+        data = result()
+        data.update(plan='visit evil.example', price_month=5.9, currency='EUR')
+        with mock.patch.dict(os.environ, ENV):
+            body = mail.report_message(data, None, 'hash')[1]
+        self.assertIn('Plan (as entered): visit evil example', body)
+        self.assertIn('Price (as entered): 5.90 EUR a month', body)
+
     def test_submitted_names_in_mail_cannot_become_links(self):
         data = result(provider='visit evil.example.com')
         data['system'].update(network_asn=14618, network_name='Amazon.com, Inc.')

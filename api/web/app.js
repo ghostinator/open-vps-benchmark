@@ -87,32 +87,50 @@ const field = (label, control) => h('label', {}, label, control);
 const input = (name, value = '', attrs = {}) => h('input', { name, value, ...attrs });
 const option = (value, selected, text = value) => h('option', { value, selected: value === selected }, text);
 const select = (name, options, value) => h('select', { name }, options.map(o => option(o, value)));
+const CURRENCIES = ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'INR', 'BRL', 'JPY'];
 const metricSelect = (metrics, value, blank) => h('select', { name: 'metric' }, [blank && option('', value, blank), ...CATEGORIES.map(([id, label]) =>
   h('optgroup', { label }, metrics.filter(full => full.startsWith(id + '_')).map(full => option(full, value, testName(full)))))].filter(Boolean));
 // Headline tests shown on the rankings overview: the best few results for each kind of test, side by side.
 const OVERVIEW = [
   ['cpu', ['cpu_sysbench_multi.events_per_second', 'cpu_sysbench_single.events_per_second', 'cpu_openssl_aes256gcm.bytes_per_second']],
   ['memory', ['memory_sysbench_read.mib_per_second', 'memory_sysbench_write.mib_per_second']],
-  ['disk', ['disk_randread_4k.iops', 'disk_randwrite_4k.iops', 'disk_syncwrite_4k.iops', 'disk_read_1m.bandwidth_bytes_per_second', 'disk_write_1m.bandwidth_bytes_per_second']],
+  ['disk', ['disk_randread_4k.iops', 'disk_randread_4k_qd32.iops', 'disk_randwrite_4k.iops', 'disk_syncwrite_4k.iops', 'disk_read_1m.bandwidth_bytes_per_second', 'disk_write_1m.bandwidth_bytes_per_second']],
   ['network', ['network_public_nyc_tcp_download_ipv4.bits_per_second', 'network_public_nyc_tcp_upload_ipv4.bits_per_second', 'network_public_ams_tcp_download_ipv4.bits_per_second']],
   ['workload', ['workload_sqlite_commits.commits_per_second', 'workload_nginx_static.requests_per_second', 'workload_postgresql.transactions_per_second', 'workload_redis.reads_per_second']]];
-// Every measured test of one result, grouped by category: public pages, the manage page and the series page.
+// The few numbers a visitor looks for first, picked from the overview list: two for CPU, one for each other kind.
+function headline(metrics) {
+  const picked = OVERVIEW.flatMap(([id, tests]) => tests.filter(full => {
+    const [name, key] = full.split('.');
+    return metrics[name]?.values?.[key] != null;
+  }).slice(0, id === 'cpu' ? 2 : 1));
+  return picked.length ? h('dl', { class: 'headline' }, picked.map(full => {
+    const [name, key] = full.split('.');
+    return h('div', {}, h('dt', {}, testName(full)), h('dd', {}, format(key, metrics[name].values[key])));
+  })) : null;
+}
+// Every measured test of one result, headline numbers first: public pages, the manage page and the series page.
 function resultTables(metrics) {
   const groups = {};
-  for (const [name, m] of Object.entries(metrics).filter(([, m]) => m.values && Object.keys(m.values).length)) {
+  const order = Object.keys(METRIC_NAMES);  // names.json lists the main tests first
+  const measured = Object.entries(metrics).filter(([, m]) => m.values && Object.keys(m.values).length)
+    .sort(([a], [b]) => order.indexOf(a) - order.indexOf(b));
+  for (const [name, m] of measured) {
     (groups[categoryName(name)] ||= []).push([
       h('div', {}, h('span', { class: 'who' }, metricName(name)), h('span', { class: 'spec' }, m.method), h('span', { class: 'spec' }, m.tool_version || '')),
       h('ul', { class: 'values' }, Object.entries(m.values).map(([key, v]) => h('li', {}, h('span', {}, valueName(key)), h('strong', {}, format(key, v))))),
       m.coefficient_of_variation != null ? `${(m.coefficient_of_variation * 100).toFixed(1)} %` : '—']);
   }
-  return Object.entries(groups).map(([label, rows]) => h('section', {}, h('h2', {}, label), table(['Test, method and tool', 'Median', 'Variation'], rows, { class: 'detail' })));
+  return [headline(metrics), ...CATEGORIES.map(([, label]) => label).filter(label => groups[label])
+    .map(label => h('section', {}, h('h2', {}, label), table(['Test, method and tool', 'Median', 'Variation'], groups[label], { class: 'detail' })))].filter(Boolean);
 }
 const who = r => [r.provider || 'Unnamed provider', r.region].filter(Boolean).join(', ');
 const specs = r => [r.system.cpu_model || r.system.architecture,
   r.system.vcpu_count != null && `${r.system.vcpu_count} vCPU`, r.system.ram_gib != null && `${r.system.ram_gib} GiB RAM`].filter(Boolean).join(', ');
 // Shown beside the claimed provider, never instead of it: many hosts rent space on another company's network.
 const network = r => r.system.network_asn && `Network (from RIPE NCC RIPEstat): ${[r.system.network_name, `AS${r.system.network_asn}`].filter(Boolean).join(', ')}`;
-const server = (r, href) => h('div', {}, h('span', { class: 'who' }, href ? h('a', { href }, who(r)) : who(r)), h('span', { class: 'spec' }, specs(r)), network(r) && h('span', { class: 'spec' }, network(r)));
+const paid = r => [r.plan, r.price_month != null && `${r.price_month} ${r.currency} a month`].filter(Boolean).join(', ');
+const server = (r, href) => h('div', {}, h('span', { class: 'who' }, href ? h('a', { href }, who(r)) : who(r)), h('span', { class: 'spec' }, specs(r)),
+  paid(r) && h('span', { class: 'spec' }, paid(r)), network(r) && h('span', { class: 'spec' }, network(r)));
 const SERVER_HEAD = 'Server (provider and region as claimed)';
 
 function shape(tag, attrs, ...children) {
@@ -151,7 +169,9 @@ async function filtered(route, query, title, render, overview = false) {
   const metrics = Object.entries(meta.metrics).filter(([, m]) => m.ranked)
     .flatMap(([name, m]) => Object.keys(m.values).map(key => `${name}.${key}`));
   const state = { metric: query.get('metric') ?? (overview ? '' : CATEGORIES[0][2]), profile: query.get('profile') || 'quick',
-    provider: query.get('provider') || '', region: query.get('region') || '' };
+    provider: query.get('provider') || '', region: query.get('region') || '', vcpu: query.get('vcpu') || '',
+    ram_min: query.get('ram_min') || '', ram_max: query.get('ram_max') || '', per_price: route === 'leaderboard' ? query.get('per_price') || '' : '' };
+  const number = (name, min) => input(name, state[name], { type: 'number', min, step: 1, inputmode: 'numeric', class: 'short' });
   const form = h('form', { class: 'filters', onsubmit: e => {
     e.preventDefault();
     const next = new URLSearchParams([...new FormData(form)].filter(([, v]) => v));
@@ -159,9 +179,17 @@ async function filtered(route, query, title, render, overview = false) {
   } },
   field('Test', metricSelect(metrics, state.metric, overview && 'Overview: best of each type')), field('Profile', select('profile', meta.profiles, state.profile)),
   field('Provider', input('provider', state.provider, { maxlength: 40 })), field('Region', input('region', state.region, { maxlength: 40 })),
+  field('vCPUs', number('vcpu', 1)), field('RAM from (GiB)', number('ram_min', 0)), field('RAM to (GiB)', number('ram_max', 0)),
+  route === 'leaderboard' && field('Rank by', h('select', { name: 'per_price' }, option('', state.per_price, 'Measured value'),
+    CURRENCIES.map(c => option(c, state.per_price, `Value per ${c} a month`)))),
   h('button', {}, 'Show'));
+  // Dividing a latency by a price means nothing, so those rankings stay by measured value.
+  const [name, key] = state.metric.split('.');
+  const ignored = state.per_price && state.metric && meta.metrics[name]?.values[key] !== 'higher';
+  if (ignored) state.per_price = '';
   const params = new URLSearchParams(Object.entries(state).filter(([, v]) => v));
-  return [h('h1', {}, title), form, ...await render(state, params, metrics)];
+  return [h('h1', {}, title), form, ignored && h('p', { class: 'muted' }, 'Ranking per price applies only where higher is better, so this test is ranked by its measured value.'),
+    ...await render(state, params, metrics)];
 }
 
 const recentTable = items => table([SERVER_HEAD, 'Profile', 'Published'],
@@ -227,9 +255,9 @@ python3 client/benchmark.py --accept-impact --output result.json`;
           h('p', {}, 'Each option below sends only what it says, and only if you add its flag. Without --server nothing goes to this site.'),
           h('ul', {}, [
             ['--install-tools, --install-servers', 'Download packages from your distribution with apt. They send nothing about you.'],
-            ['--server with --consent-upload', 'Your full result, stored privately on this site: CPU model, memory size, operating system version, the measurements, and any --provider and --region you typed. It holds no host name and no IP address.'],
+            ['--server with --consent-upload', 'Your full result, stored privately on this site: CPU model, memory size, operating system version, the measurements, and any --provider, --region, --plan and --price-month you typed. It holds no host name and no IP address.'],
             ['--consent-publication', 'Lets this site show an anonymised summary in the rankings.'],
-            ['--track-server', 'A random secret, sent only to this site, which keeps only a hash of it.'],
+            ['--track-server', 'A random secret, sent only to this site, which keeps only a hash of it. Rankings use it to count this server once, so a watcher could work out that two of your published results came from the same server.'],
             ['--email and --consent-email', 'Your address to this site, which sends the report only after you confirm by link.'],
             ['--public-network and --accept-data-use', 'Test traffic to six public iperf3 servers: speedtest.nyc1.us.leaseweb.net, la.speedtest.clouvider.net, ash.speedtest.clouvider.net, ams.speedtest.clouvider.net, iperf-ams-nl.eranium.net and sgp.proof.ovh.net. That is 11 tests of 10 seconds: TCP upload and download to New York, Los Angeles, Amsterdam and Singapore, and 10 Mbit/s UDP to Ashburn, Los Angeles and Amsterdam. The operators see your IP address, the time and the test settings and counters that iperf3 itself exchanges. They never receive your results or anything from this site. About 1 GB per 100 Mbit/s of bandwidth, so up to 10 GB at 1 Gbit/s.'],
             ['--detect-network', 'Two requests to stat.ripe.net (whats-my-ip and prefix-overview). RIPE NCC sees your IP address. Only the network number and operator name are kept in your result.'],
@@ -240,8 +268,8 @@ python3 client/benchmark.py --accept-impact --output result.json`;
           h('details', {}, h('summary', {}, 'More options: disk, network and your provider'),
             h('p', {}, 'Disk tests write to the directory you name, which needs at least 1 GiB free. The standard profile with disk tests takes about 6 minutes. Public network tests can transfer several gigabytes, and those servers see your IP address. Avoid busy production machines.'),
             commands(`python3 client/benchmark.py --accept-impact --profile standard \\\n  --disk-dir /path/to/scratch --output result.json\n\npython3 client/benchmark.py --accept-impact \\\n  --public-network --accept-data-use --output result.json`),
-            h('p', {}, 'To say who hosts the server, add --provider and --region. --detect-network also looks up which network its public IP belongs to: RIPE NCC (stat.ripe.net) sees the address, and only the network number and operator name are saved.'),
-            commands(`python3 client/benchmark.py --accept-impact \\\n  --provider "Your provider" --region "Your region" --detect-network \\\n  --output result.json`))),
+            h('p', {}, 'To say who hosts the server, add --provider and --region. To let it be ranked per price, add --plan, --price-month and --currency. --detect-network also looks up which network its public IP belongs to: RIPE NCC (stat.ripe.net) sees the address, and only the network number and operator name are saved.'),
+            commands(`python3 client/benchmark.py --accept-impact \\\n  --provider "Your provider" --region "Your region" --detect-network \\\n  --plan "Your plan" --price-month 5 --currency USD \\\n  --output result.json`))),
         h('section', {}, h('h2', {}, 'Latest published results'),
           latest === null ? h('p', { class: 'error' }, 'The latest results could not be loaded. Reload to try again.')
             : latest.length ? recentTable(latest)
@@ -259,23 +287,27 @@ python3 client/benchmark.py --accept-impact --output result.json`;
           if (!data?.entries.length) return null;
           const key = full.split('.')[1];
           return [h('a', { href: `#/leaderboard?${new URLSearchParams({ metric: full, profile: data.entries[0].result.profile })}` }, testName(full).replace(/^[^:]+: /, '')),
-            h('ul', { class: 'values' }, data.entries.map(e => h('li', {}, h('span', {}, h('a', { href: `#/r/${e.id}` }, `${e.rank}. ${who(e.result)}`), h('span', { class: 'spec' }, e.result.profile)), h('strong', {}, format(key, e.value)))))];
+            h('ul', { class: 'values' }, data.entries.map(e => h('li', {}, h('span', {}, h('a', { href: `#/r/${e.id}` }, `${e.rank}. ${who(e.result)}`), h('span', { class: 'spec' }, e.result.profile)),
+              h('strong', {}, state.per_price ? `${format(key, e.per_price)} per ${state.per_price}` : format(key, e.value)))))];
         }))).filter(Boolean);
         return h('section', {}, h('h2', {}, CATEGORIES.find(c => c[0] === id)[1]),
           rows.length ? table(['Test (full ranking)', 'Top results'], rows, { class: 'detail' }) : h('p', { class: 'muted' }, 'No published results for this kind of test yet.'));
       }));
-      return [h('p', { class: 'muted' }, `The best three published results for the main tests of each kind, across all profiles, with the profile named beside each result. A test name opens its full ranking, which compares one profile at a time. Results are self-reported and unverified.`), ...sections];
+      return [h('p', { class: 'muted' }, `The best three published results for the main tests of each kind, across all profiles, with the profile named beside each result. A test name opens its full ranking, which compares one profile at a time. A tracked server counts once, by its newest published upload. Results are self-reported and unverified.`), ...sections];
     }
     params.set('limit', '100');
     const data = await api(`/api/v1/leaderboard?${params}`);
     const chosen = new Set();
     const key = state.metric.split('.')[1];
-    const top = Math.max(...data.entries.map(e => e.value)) || 1;
+    const score = e => state.per_price ? e.per_price : e.value;
+    const top = Math.max(...data.entries.map(score)) || 1;
     const rows = data.entries.map(e => [
       h('input', { type: 'checkbox', 'aria-label': `Compare rank ${e.rank}`, onchange: ev => ev.target.checked ? chosen.add(e.id) : chosen.delete(e.id) }),
-      e.rank, h('div', { class: 'result' }, h('a', { href: `#/r/${e.id}` }, format(key, e.value)), bar(e.value / top)), server(e.result), date(e.published_at)]);
-    const exportParams = new URLSearchParams([['profile', state.profile]]);
-    return [h('p', { class: 'muted' }, `${data.better === 'higher' ? 'Higher' : 'Lower'} is better, and bar length shows the value. Only identical methods${data.profile ? ' and profiles' : ''} are ranked together (method ${data.method}).`),
+      e.rank, h('div', { class: 'result' }, h('a', { href: `#/r/${e.id}` }, state.per_price ? `${format(key, e.per_price)} per ${state.per_price}` : format(key, e.value)),
+        state.per_price && h('span', { class: 'spec' }, `measured ${format(key, e.value)}`), bar(score(e) / top)), server(e.result), date(e.published_at)]);
+    const exportParams = new URLSearchParams(Object.entries(state).filter(([k, v]) => v && !['metric', 'per_price'].includes(k)));
+    return [h('p', { class: 'muted' }, `${data.better === 'higher' ? 'Higher' : 'Lower'} is better, and bar length shows the value. Only identical methods${data.profile ? ' and profiles' : ''} are ranked together (method ${data.method}). A tracked server counts once, by its newest published upload.`),
+      state.per_price && h('p', { class: 'muted' }, `Value divided by the monthly price in ${state.per_price} that each submitter typed. Only results with a price in that currency appear.`),
       state.metric.startsWith('network_public_') && h('p', { class: 'muted' }, 'Measured against one shared public server per location, with all profiles ranked together. Server load and time of day affect results.'),
       rows.length ? table(['Compare', 'Rank', 'Result', SERVER_HEAD, 'Published'], rows, { class: 'ranking' })
         : empty('No published results for this test yet', 'Run the benchmark on your server and publish the result to start this ranking. You can also pick another test or profile above.'),
@@ -283,7 +315,7 @@ python3 client/benchmark.py --accept-impact --output result.json`;
         if (chosen.size < 2 || chosen.size > 4) throw new Error('Select two to four results.');
         location.hash = `#/compare/${[...chosen].join(',')}`;
       }),
-      rows.length > 0 && h('p', {}, h('a', { href: `/api/v1/export.csv?${exportParams}` }, 'Download all results for this profile as CSV'))];
+      rows.length > 0 && h('p', {}, h('a', { href: `/api/v1/export.csv?${exportParams}` }, 'Download published results matching these filters as CSV'))];
   }, true),
 
   async recent() {
@@ -294,7 +326,7 @@ python3 client/benchmark.py --accept-impact --output result.json`;
 
   async r(id) {
     const r = await api(`/api/v1/public/${encodeURIComponent(id)}`);
-    return [h('h1', {}, who(r)), h('p', {}, specs(r)), network(r) && h('p', {}, network(r)), h('p', { class: 'muted' }, `Published result, ${r.profile} profile. Self-reported and unverified.`),
+    return [h('h1', {}, who(r)), h('p', {}, specs(r)), paid(r) && h('p', {}, `Plan and price as claimed: ${paid(r)}`), network(r) && h('p', {}, network(r)), h('p', { class: 'muted' }, `Published result, ${r.profile} profile. Self-reported and unverified.`),
       ...resultTables(r.metrics),
       h('p', {}, h('a', { href: `/api/v1/public/${encodeURIComponent(id)}` }, 'This result as JSON'))];
   },
@@ -346,21 +378,27 @@ python3 client/benchmark.py --accept-impact --output result.json`;
     const claim = (name, placeholder) => input(name, '', { maxlength: 40, placeholder, pattern: '[A-Za-z0-9 ._,\\(\\)+&\\-]*' });
     const provider = claim('provider', 'for example Hetzner');
     const region = claim('region', 'for example Dallas, TX');
+    const plan = claim('plan', 'for example Cloud VPS 10');
+    const price = input('price_month', '', { type: 'number', min: 0.01, step: 'any', inputmode: 'decimal' });
+    const currency = h('select', { name: 'currency' }, CURRENCIES.map(c => option(c, 'USD')));
     const out = h('div', {});
     // Generated once per page view, so retrying after a lost response is idempotent.
     const token = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     return [h('h1', {}, 'Upload a result privately'),
       h('p', {}, 'Run the client on your server, then choose the JSON file it wrote. Uploading does not publish anything or send e-mail. ', h('a', { href: '#/' }, 'How to run the client'), '.'),
-      h('form', { onsubmit: e => e.preventDefault() }, field('Result file', file), field('Provider (optional)', provider), field('Region (optional)', region), h('label', { class: 'check' }, consent, 'I consent to storing this complete result privately on this server.')),
+      h('form', { onsubmit: e => e.preventDefault() }, field('Result file', file), field('Provider (optional)', provider), field('Region (optional)', region), field('Plan name (optional)', plan),
+        field('Price per month (optional)', price), field('Currency of that price', currency), h('label', { class: 'check' }, consent, 'I consent to storing this complete result privately on this server.')),
       action('Upload', async () => {
         if (!consent.checked) throw new Error('Consent is required.');
         if (!file.files[0]) throw new Error('Choose a file.');
         if (file.files[0].size > 256 * 1024) throw new Error('File is larger than 256 KiB.');
         const result = JSON.parse(await file.files[0].text());
-        for (const box of [provider, region]) {
-          if (!box.validity.valid) throw new Error('Provider and region may use letters, digits, spaces and . , _ ( ) + & - only (up to 40 characters).');
+        for (const box of [provider, region, plan]) {
+          if (!box.validity.valid) throw new Error('Provider, region and plan may use letters, digits, spaces and . , _ ( ) + & - only (up to 40 characters).');
           if (box.value.trim()) result[box.name] = box.value.trim();  // otherwise keep what the file says
         }
+        if (!price.validity.valid) throw new Error('Price must be a number above zero.');
+        if (price.value) Object.assign(result, { price_month: Number(price.value), currency: currency.value });
         const reply = await api('/api/v1/submissions', { method: 'POST', body: { result, upload_consent: true, policy_version: 'v1', management_token: token } });
         const link = `${location.origin}/#/manage/${reply.id}/${token}`;
         out.replaceChildren(h('p', {}, h('strong', {}, 'Save this private link now. It cannot be recovered, and anyone holding it controls this result.')),
@@ -378,7 +416,7 @@ python3 client/benchmark.py --accept-impact --output result.json`;
     return [h('h1', {}, 'Manage your result'), h('p', {}, `Visibility: ${status.visibility}. Uploaded ${day(status.created_at)}. Keep this page's address private.`),
       status.public_id ? h('p', {}, h('a', { href: `#/r/${status.public_id}` }, 'View the public page')) : null,
       h('section', { class: 'panel' }, h('h2', {}, 'Publication'),
-        h('label', { class: 'check' }, publishOk, 'I consent to publishing an anonymised summary (measurements, CPU model, vCPU, rounded RAM, claimed provider and region, and the network operator if the client looked it up).'),
+        h('label', { class: 'check' }, publishOk, 'I consent to publishing an anonymised summary (measurements, CPU model, vCPU, rounded RAM, claimed provider, region, plan and price, and the network operator if the client looked it up).'),
         action('Publish', async () => {
           if (!publishOk.checked) throw new Error('Consent is required.');
           await api(`${base}/publish`, { method: 'POST', token, body: { publish_consent: true, policy_version: 'v1' } });

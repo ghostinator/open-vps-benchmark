@@ -74,6 +74,10 @@ def result_lines(result):
     for label, value in (('Provider (as entered)', result.get('provider')), ('Region (as entered)', result.get('region'))):
         if unlinkable(value):
             lines.append(f'{label}: {unlinkable(value)}')
+    if unlinkable(result.get('plan')):
+        lines.append(f"Plan (as entered): {unlinkable(result['plan'])}")
+    if result.get('price_month'):
+        lines.append(f"Price (as entered): {float(result['price_month']):.2f} {unlinkable(result.get('currency'))} a month")
     if system.get('network_asn'):
         network = f"AS{int(system['network_asn'])}"
         name = unlinkable(system.get('network_name'))

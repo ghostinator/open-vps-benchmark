@@ -11,7 +11,7 @@ import psycopg
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
-from fastapi import FastAPI, Header, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -421,23 +421,35 @@ ProfileName = Annotated[str | None, Query(pattern=f'^({"|".join(PROFILE_NAMES)})
 Name = Annotated[str | None, Query(max_length=40)]
 FILTERS = ("(%s::text IS NULL OR sanitized_data->>'profile'=%s::text) AND "
            "(%s::text IS NULL OR lower(sanitized_data->>'provider')=lower(%s::text)) AND "
-           "(%s::text IS NULL OR lower(sanitized_data->>'region')=lower(%s::text))")
+           "(%s::text IS NULL OR lower(sanitized_data->>'region')=lower(%s::text)) AND "
+           "(%s::int IS NULL OR (sanitized_data->'system'->>'vcpu_count')::numeric=%s::int) AND "
+           "(%s::int IS NULL OR (sanitized_data->'system'->>'ram_gib')::numeric>=%s::int) AND "
+           "(%s::int IS NULL OR (sanitized_data->'system'->>'ram_gib')::numeric<=%s::int)")
+ANY_SIZE = (None, None, None)
 
 
-def filter_params(profile, provider, region):
+def size_filter(vcpu: int | None = Query(None, ge=1, le=4096), ram_min: int | None = Query(None, ge=0, le=1048576),
+                ram_max: int | None = Query(None, ge=0, le=1048576)):
+    return vcpu, ram_min, ram_max
+
+
+Size = Annotated[tuple, Depends(size_filter)]
+
+
+def filter_params(profile, provider, region, size=ANY_SIZE):
     if '\x00' in f'{provider}{region}':
         raise HTTPException(422, 'Invalid filter')
-    return (profile, profile, provider, provider, region, region)
+    return (profile, profile, provider, provider, region, region, *(v for value in size for v in (value, value)))
 
 
 def entry(row):
     return {'id': str(row[0]), 'result': row[1], 'published_at': row[2].isoformat()}
 
 
-def listing(limit, offset, profile=None, provider=None, region=None):
+def listing(limit, offset, profile=None, provider=None, region=None, size=ANY_SIZE):
     return [entry(r) for r in many(
         f'SELECT id,sanitized_data,published_at FROM public_results WHERE {FILTERS} ORDER BY published_at DESC,id LIMIT %s OFFSET %s',
-        (*filter_params(profile, provider, region), limit, offset))]
+        (*filter_params(profile, provider, region, size), limit, offset))]
 
 
 def ranked_metric(metric):
@@ -448,33 +460,34 @@ def ranked_metric(metric):
     return name, key, spec
 
 
-def measured(metric, profile, provider, region, across=False):
+def measured(metric, profile, provider, region, size=ANY_SIZE, across=False):
     """SQL for rows comparable on one metric: same method version, and same profile unless the test ignores it."""
     name, key, spec = ranked_metric(metric)
     if spec['any_profile'] or across:
         profile = None
     elif profile is None:
         raise HTTPException(422, 'Ranking requires a profile')
-    sql = ("SELECT id,sanitized_data,published_at,(sanitized_data->'metrics'->%s::text->'values'->>%s::text)::float8 AS value "
+    sql = ("SELECT id,sanitized_data,published_at,machine,uploaded_at,(sanitized_data->'metrics'->%s::text->'values'->>%s::text)::float8 AS value "
            f"FROM public_results WHERE sanitized_data->'metrics'->%s::text->>'method'=%s::text AND {FILTERS} "
            "AND sanitized_data->'metrics'->%s::text->'values'->>%s::text IS NOT NULL")
-    params = (name, key, name, spec['method'], *filter_params(profile, provider, region), name, key)
+    params = (name, key, name, spec['method'], *filter_params(profile, provider, region, size), name, key)
     return sql, params, spec, spec['values'][key]
 
 
 @app.get('/api/v1/methodology')
 def methodology():
-    return {'scoring': {'version': 1, 'composite_score': None,
+    return {'scoring': {'version': 2, 'composite_score': None,
                         'ranking': 'One metric at a time, within one method version and one profile, by the median of repeated samples. '
+                                   'A machine uploaded with --track-server is ranked once, by its newest published upload. '
                                    'Public-server network tests are identical in every profile and rank together.',
                         'verification': 'All results are self-reported and unverified.'},
             'profiles': PROFILE_NAMES, 'metrics': METRICS}
 
 
 @app.get('/api/v1/public')
-def public_list(limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0, le=100000),
+def public_list(size: Size, limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0, le=100000),
                 profile: ProfileName = None, provider: Name = None, region: Name = None):
-    return listing(limit, offset, profile, provider, region)
+    return listing(limit, offset, profile, provider, region, size)
 
 
 @app.get('/api/v1/public/{pid}')
@@ -490,23 +503,36 @@ def public_result(pid: str):
 
 
 @app.get('/api/v1/leaderboard')
-def leaderboard(limit: int = Query(20, ge=1, le=100), metric: str | None = Query(None, max_length=80),
-                profile: ProfileName = None, provider: Name = None, region: Name = None, across_profiles: bool = False):
+def leaderboard(size: Size, limit: int = Query(20, ge=1, le=100), metric: str | None = Query(None, max_length=80),
+                profile: ProfileName = None, provider: Name = None, region: Name = None, across_profiles: bool = False,
+                per_price: str | None = Query(None, pattern='^[A-Z]{3}$')):
     if metric is None:
-        return listing(limit, 0, profile, provider, region)
-    sql, params, spec, direction = measured(metric, None if across_profiles else profile, provider, region, across_profiles)
+        if per_price:
+            raise HTTPException(422, 'Ranking per price needs a metric')
+        return listing(limit, 0, profile, provider, region, size)
+    sql, params, spec, direction = measured(metric, None if across_profiles else profile, provider, region, size, across_profiles)
     profile = None if spec['any_profile'] or across_profiles else profile
+    # One row per machine first (the newest upload), then rank: a weekly schedule is one server, not fifty.
+    latest = f'SELECT DISTINCT ON (machine) * FROM ({sql}) m ORDER BY machine,uploaded_at DESC,published_at DESC,id'
+    score, priced = 'value', ''
+    if per_price:
+        if direction != 'higher':
+            raise HTTPException(422, 'Ranking per price needs a value where higher is better')
+        score, priced = "value/(sanitized_data->>'price_month')::float8", "WHERE sanitized_data->>'currency'=%s"
+        params = (*params, per_price)
     order = 'DESC' if direction == 'higher' else 'ASC'
-    rows = many(f'{sql} ORDER BY value {order},published_at,id LIMIT %s', (*params, limit))
-    return {'metric': metric, 'profile': profile, 'method': spec['method'], 'better': direction,
+    rows = many(f'SELECT id,sanitized_data,published_at,value,{score} AS score FROM ({latest}) l {priced} '
+                f'ORDER BY score {order},published_at,id LIMIT %s', (*params, limit))
+    return {'metric': metric, 'profile': profile, 'method': spec['method'], 'better': direction, 'per_price': per_price,
             'verification': 'self_reported',
-            'entries': [{'rank': i, 'value': r[3], **entry(r)} for i, r in enumerate(rows, 1)]}
+            'entries': [{'rank': i, 'value': r[3], **({'per_price': r[4]} if per_price else {}), **entry(r)}
+                        for i, r in enumerate(rows, 1)]}
 
 
 @app.get('/api/v1/history')
-def history(metric: str = Query(max_length=80), profile: ProfileName = None,
+def history(size: Size, metric: str = Query(max_length=80), profile: ProfileName = None,
             provider: Name = None, region: Name = None):
-    sql, params, spec, direction = measured(metric, profile, provider, region)
+    sql, params, spec, direction = measured(metric, profile, provider, region, size)
     profile = None if spec['any_profile'] else profile
     rows = many("SELECT date_trunc('week',published_at AT TIME ZONE 'UTC')::date AS week,count(*),"
                 'percentile_cont(0.5) WITHIN GROUP (ORDER BY value),min(value),max(value) '
@@ -530,15 +556,16 @@ def csv_cell(value):
 
 
 @app.get('/api/v1/export.csv')
-def export(limit: int = Query(500, ge=1, le=1000), offset: int = Query(0, ge=0, le=100000),
+def export(size: Size, limit: int = Query(500, ge=1, le=1000), offset: int = Query(0, ge=0, le=100000),
            profile: ProfileName = None, provider: Name = None, region: Name = None):
     out = io.StringIO()
     writer = csv.writer(out)
-    writer.writerow(['id', 'published_at', 'profile', 'provider', 'region', 'architecture', 'os', 'cpu_model', 'vcpu_count',
+    writer.writerow(['id', 'published_at', 'profile', 'provider', 'region', 'plan', 'price_month', 'currency', 'architecture', 'os', 'cpu_model', 'vcpu_count',
                      'ram_gib', 'network_asn', 'network_name', 'metric', 'method', 'value_key', 'value'])
-    for item in listing(limit, offset, profile, provider, region):
+    for item in listing(limit, offset, profile, provider, region, size):
         r, s = item['result'], item['result'].get('system', {})
-        head = [item['id'], item['published_at'], r.get('profile'), r.get('provider'), r.get('region'), s.get('architecture'),
+        head = [item['id'], item['published_at'], r.get('profile'), r.get('provider'), r.get('region'), r.get('plan'),
+                r.get('price_month'), r.get('currency'), s.get('architecture'),
                 s.get('os'), s.get('cpu_model'), s.get('vcpu_count'), s.get('ram_gib'), s.get('network_asn'), s.get('network_name')]
         for name, m in sorted(r.get('metrics', {}).items()):
             for key, value in sorted(m['values'].items()):

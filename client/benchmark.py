@@ -5,7 +5,7 @@ import argparse, datetime, hashlib, json, os, pathlib, platform, re, shutil, sub
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import standard
 
-DISK_QUICK = ('disk_randread_4k', 'disk_randwrite_4k', 'disk_randrw_4k', 'disk_syncwrite_4k')
+DISK_QUICK = ('disk_randread_4k', 'disk_randread_4k_qd32', 'disk_randwrite_4k', 'disk_randrw_4k', 'disk_syncwrite_4k')
 DISK_STANDARD = DISK_QUICK + ('disk_read_1m', 'disk_write_1m')
 PROFILES = {
     'quick': {'seconds': 2, 'repeats': 3, 'disk_mib': 64, 'memory_mib': 32, 'disk': DISK_QUICK, 'udp': False, 'tinymembench': False, 'sustained': 0, 'workload_repeats': 1, 'servers': False},
@@ -177,6 +177,9 @@ def parser():
     p.add_argument('--output', default='benchmark-result.json')
     p.add_argument('--provider', help='Self-reported provider name')
     p.add_argument('--region', help='Self-reported region')
+    p.add_argument('--plan', help="Self-reported name of the provider's plan")
+    p.add_argument('--price-month', type=float, help='What you pay per month, with --currency')
+    p.add_argument('--currency', type=str.upper, help='Three-letter code for --price-month, such as USD or EUR')
     p.add_argument('--detect-network', action='store_true',
                    help="Explicit opt-in: ask RIPEstat (stat.ripe.net) which network this machine's public IP belongs to. "
                         'RIPE NCC sees the address; only the AS number and operator name are saved')
@@ -207,9 +210,13 @@ def main(argv=None):
     for host in (a.network_host, a.tls_host):
         if host and not re.fullmatch(r'[A-Za-z0-9_:][A-Za-z0-9._:-]{0,252}', host):  # never starts with '-'
             p.error('Invalid host name or address')
-    for value in (a.provider, a.region):
+    for value in (a.provider, a.region, a.plan):
         if value and not re.fullmatch(r'[A-Za-z0-9 ._,()+&-]{1,40}', value):
-            p.error('--provider/--region: up to 40 letters, digits, spaces or . , _ ( ) + & -')
+            p.error('--provider/--region/--plan: up to 40 letters, digits, spaces or . , _ ( ) + & -')
+    if (a.price_month is None) != (a.currency is None):
+        p.error('--price-month and --currency go together')
+    if a.currency is not None and not (0 < a.price_month <= 1e8 and re.fullmatch(r'[A-Z]{3}', a.currency)):
+        p.error('--price-month must be above 0, and --currency a three-letter code such as USD')
     if a.yabs_sha256 and not a.yabs_script:
         p.error('YABS checksum supplied without script')
     output = pathlib.Path(a.output)
@@ -252,6 +259,10 @@ def main(argv=None):
         result['provider'] = a.provider
     if a.region:
         result['region'] = a.region
+    if a.plan:
+        result['plan'] = a.plan
+    if a.currency:
+        result.update(price_month=a.price_month, currency=a.currency)
     fd = os.open(str(output), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     with os.fdopen(fd, 'w') as f:
         json.dump(result, f, indent=2, allow_nan=False)

@@ -30,14 +30,29 @@ A missing submission, a wrong token and a missing header all return the same `40
 
 | Path | Parameters |
 |---|---|
-| GET `/api/v1/public` | `limit` ≤100, `offset`, `profile`, `provider`, `region` |
+| GET `/api/v1/public` | `limit` ≤100, `offset`, `profile`, `provider`, `region`, `vcpu` (exact), `ram_min`, `ram_max` (GiB) |
 | GET `/api/v1/public/{public_id}` | |
-| GET `/api/v1/leaderboard` | without `metric`: recent publications. With `metric=name.value` and `profile` (ignored and optional for `network_public_*`; `across_profiles=true` ranks every profile together): ranked |
-| GET `/api/v1/history` | `metric`, `profile` (as above), optional `provider`, `region`; weekly count/median/min/max |
+| GET `/api/v1/leaderboard` | without `metric`: recent publications. With `metric=name.value` and `profile` (ignored and optional for `network_public_*`; `across_profiles=true` ranks every profile together): ranked, one entry per tracked machine. Takes the same filters. `per_price=USD` (any three-letter code) ranks by value divided by the claimed monthly price and adds `per_price` to each entry; 422 where lower is better |
+| GET `/api/v1/history` | `metric`, `profile` (as above), optional `provider`, `region`, `vcpu`, `ram_min`, `ram_max`; weekly count/median/min/max |
 | GET `/api/v1/compare` | `id` repeated 2–4 times |
-| GET `/api/v1/export.csv` | `limit` ≤1000, `offset`, filters; one row per value, including `network_asn` and `network_name` when present |
+| GET `/api/v1/export.csv` | `limit` ≤1000, `offset`, filters; one row per value, including `plan`, `price_month`, `currency`, `network_asn` and `network_name` when present |
 | GET `/api/v1/methodology` | Metric registry and ranking rules |
 | GET `/healthz`, `/readyz` | |
+
+A result may carry `plan` (up to 40 plain characters) and `price_month` with `currency` (three capital letters, both or
+neither). There is no endpoint that starts a benchmark: the client runs on the machine being measured, and `--schedule`
+repeats it.
+
+### Reading published results for reports
+
+```bash
+curl -s 'https://HOST/api/v1/export.csv?limit=1000&offset=0' -o results.csv
+curl -s 'https://HOST/api/v1/history?metric=cpu_sysbench_multi.events_per_second&profile=standard'
+```
+
+`export.csv` returns the newest publications first and one row per measured value; raise `offset` by `limit` to page.
+It lists every publication, so a scheduled machine has many rows. There is no date filter or monthly bucket yet:
+filter on `published_at`.
 
 ## Operator administration (not in the OpenAPI description)
 
@@ -66,7 +81,7 @@ operator's own; `POST .../publish` publishes only such a result (404 for anyone 
 ## Command line
 
 ```bash
-python3 client/manage.py upload result.json --server https://HOST --consent-upload
+python3 client/manage.py upload result.json --server https://HOST --consent-upload   # plan and price come from the benchmark flags
 python3 client/manage.py publish   --credentials result.json.credentials.json --consent-publication
 python3 client/manage.py status    --credentials result.json.credentials.json
 python3 client/manage.py email     --credentials result.json.credentials.json --recipient you@example.com --consent-email

@@ -1,6 +1,6 @@
 """Parser and safety tests. sysbench/fio fixtures are hand-written from their documented formats;
 tests/tools/check.sh runs the same modules against the real tools."""
-import contextlib, io, json, pathlib, sys, tempfile, unittest
+import contextlib, io, json, pathlib, shutil, sys, tempfile, unittest
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -48,6 +48,37 @@ class Parsers(unittest.TestCase):
         flushed = standard.parse_fio(FIO, 'syncwrite')  # IOPS from the write side, latency from the flush
         self.assertEqual((flushed['iops'], flushed['latency_p50_ns'], flushed['latency_p99_ns']), (40, 1000, 3000))
         self.assertRaises(RuntimeError, standard.parse_fio, {'jobs': [{'error': 5}]}, 'read')
+
+    def test_each_disk_test_records_its_registered_method(self):
+        for name in standard.FIO_TESTS:
+            self.assertEqual(standard.fio(None, name, 1, 8, 1)['method'], METRICS[name]['method'], name)
+
+    def test_queue_depth_32_uses_libaio_and_needs_linux(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(shutil, 'which', return_value='/usr/bin/fio'), \
+                mock.patch.object(shutil, 'disk_usage', return_value=mock.Mock(free=2**40)), \
+                mock.patch.object(standard, 'tool_version', return_value='fio-3'), \
+                mock.patch.object(standard, 'execute', return_value=json.dumps(FIO)):
+            run = lambda name: standard.fio(str(pathlib.Path(d).resolve()), name, 1, 8, 1)
+            with mock.patch.object(sys, 'platform', 'linux'):
+                deep, shallow = run('disk_randread_4k_qd32'), run('disk_randread_4k')
+            self.assertEqual(deep['status'], 'ok')
+            self.assertLessEqual({'--ioengine=libaio', '--iodepth=32', '--rw=randread', '--direct=1'}, set(deep['command']))
+            self.assertLessEqual({'--ioengine=sync', '--iodepth=1'}, set(shallow['command']))
+            with mock.patch.object(sys, 'platform', 'darwin'):
+                self.assertEqual(run('disk_randread_4k_qd32')['reason'], 'libaio_needs_linux')
+
+    def test_plan_and_price_flags(self):
+        import benchmark
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(benchmark, 'collect', return_value={}), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            out = pathlib.Path(d) / 'r.json'
+            benchmark.main(['--accept-impact', '--output', str(out), '--plan', 'VPS 10', '--price-month', '5.99', '--currency', 'eur'])
+            saved = json.loads(out.read_text())
+            self.assertEqual((saved['plan'], saved['price_month'], saved['currency']), ('VPS 10', 5.99, 'EUR'))
+            for bad in (['--price-month', '5'], ['--currency', 'USD'], ['--price-month', '0', '--currency', 'USD'],
+                        ['--price-month', '5', '--currency', 'US$'], ['--plan', 'a/b']):
+                with self.assertRaises(SystemExit, msg=bad):
+                    benchmark.main(['--accept-impact', '--output', str(pathlib.Path(d) / 'x.json'), *bad])
 
     def test_rtt_ignored_off_linux(self):
         with mock.patch.object(sys, 'platform', 'darwin'):

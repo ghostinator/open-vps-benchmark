@@ -15,7 +15,7 @@ view requires both public visibility and a current publication consent.
 |---|---|---|---|
 | Complete result (system info, commands, failure reasons, which may name your iperf host; optional YABS system info, which may include network details) | `benchmark_runs` | token holder, database operator | on delete |
 | SHA-256 of the management token | `submissions` | operator | on delete |
-| Published summary: profile, claimed provider/region, network number and operator if looked up, architecture, OS family, CPU model, vCPU, RAM rounded to GiB, virtualization, measurements, tool versions | `publications` | everyone | erased on unpublish or delete |
+| Published summary: profile, claimed provider/region, plan name and monthly price if you typed them, network number and operator if looked up, architecture, OS family, CPU model, vCPU, RAM rounded to GiB, virtualization, measurements, tool versions | `publications` | everyone | erased on unpublish or delete |
 | Recipient address, AES-256-GCM encrypted | `email_deliveries` | API and worker holding the key | wiped once the send attempt ends, on withdrawal or unsubscribe, 24 h if unconfirmed (by purge) |
 | Recipient HMAC | `email_deliveries`, `email_rate_events` (48 h), `email_suppressions` (permanent) | operator | see left |
 | Delivery rows without addresses | `email_deliveries` | operator | 90 days |
@@ -30,7 +30,9 @@ Purge runs hourly while the e-mail worker runs; otherwise schedule `scripts/purg
 With `--track-server` the client sends a random per-machine secret, and the server keeps only its SHA-256 on each
 uploaded result. Whoever holds the secret link can read those results, private ones included, as a chart, and can also publish, e-mail or delete them (migration 005): it works like the management link of every result in the chart. Treat it as a password and do not share it to show a chart off; publish a result instead. It is not tied
 to an e-mail address, a name or an IP address, and deleting a result removes it from the chart. Without the flag nothing
-links two uploads. A user who typed no address can add one later from a result's management page, which the chart page links to. An e-mail sign-in portal is not built; if added it will need its own explicit consent.
+links two uploads. Rankings use the grouping to count the machine once, by its newest published upload. The grouping key
+is never shown, but someone watching a ranking could work out that two of your published results are the same machine.
+A user who typed no address can add one later from a result's management page, which the chart page links to. An e-mail sign-in portal is not built; if added it will need its own explicit consent.
 
 ## Operator access
 

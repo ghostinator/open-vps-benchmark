@@ -40,7 +40,7 @@ AS number and operator name, not the address.
 
 Disk tests need an explicitly chosen scratch directory with at least 1 GiB free. `--network-host` needs an endpoint
 you are authorized to use. `--public-network` tests fixed third-party servers (New York, Los Angeles, Amsterdam,
-Singapore), which see your IP address; it can transfer many gigabytes and its results are ranked per location. Add `--provider` and `--region` to label a result. The benchmark never uploads or
+Singapore), which see your IP address; it can transfer many gigabytes and its results are ranked per location. Add `--provider` and `--region` to label a result, and `--plan`, `--price-month` and `--currency` so it can be ranked per price. The benchmark never uploads or
 e-mails. Avoid critical production servers without a maintenance window.
 
 Optional YABS integration needs a separately obtained, inspected local script and its SHA-256
@@ -72,8 +72,8 @@ kept in `~/.local/share/open-vps-benchmark/`.
 **Chart one machine over time:** add `--track-server` (with `--consent-upload`). The client keeps a random secret in
 `~/.config/open-vps-benchmark/series-token` and sends it with each upload; the server stores only its hash. The run
 prints a private link, `https://…/#/series/<secret>`, that charts any test over time with a test and profile selector and lets you open, publish, add an e-mail report to or delete each run. Keep it secret like a password.
-It shows private results too, so keep the link secret. It is not linked to an address or a person. Without the flag
-nothing is grouped.
+It shows private results too, so keep the link secret. It is not linked to an address or a person. Rankings use the grouping to count the machine once, so someone watching
+them could work out that two of your published results are the same machine. Without the flag nothing is grouped.
 
 ### Messages and schedules
 

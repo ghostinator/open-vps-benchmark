@@ -1,4 +1,4 @@
-# Methodology (scoring version 1, result schema 0.3.0)
+# Methodology (scoring version 2, result schema 0.3.0)
 
 All results are **self-reported and unverified**. The client runs on a machine the submitter controls.
 
@@ -6,7 +6,7 @@ All results are **self-reported and unverified**. The client runs on a machine t
 
 | Profile | Seconds per sample | Samples | fio file | fio tests | iperf3 UDP |
 |---|---|---|---|---|---|
-| quick | 2 | 3 | 64 MiB | randread 4k, randwrite 4k, randrw 4k | no |
+| quick | 2 | 3 | 64 MiB | randread 4k (queue depth 1 and 32), randwrite 4k, randrw 4k, synced write 4k | no |
 | standard | 5 | 3 | 128 MiB | quick + read 1m, write 1m | yes |
 | extended | 15 | 5 | 256 MiB | standard + randread 64k | yes |
 
@@ -15,6 +15,8 @@ six back-to-back all-thread sysbench runs of one sample length each (30 s and 90
 tests below, spending half a sample's seconds on each part, in one pass for `quick`, 3 for `standard` and 5 for
 `extended` (`workload_tls_signing` never more than 3). Added run time: `quick` about 25 s (measured on a Mac), `standard`
 about 2.5 minutes and `extended` about 8 minutes (calculated from the sample lengths, not measured), including `cpu_sustained`.
+`disk_randread_4k_qd32` adds about 6 s to `quick`, 15 s to `standard` and 75 s to `extended` when disk tests run
+(calculated, not measured).
 The server tests add about 6 minutes more to `extended` (nginx 5 passes, PostgreSQL 10 passes plus loading, Redis 5 passes).
 
 `cpu_python_sha256` always takes 3 samples. Each record stores the median of every value, the samples of the
@@ -43,6 +45,7 @@ recorded across the whole run, as are the hottest thermal zone before and after 
 | memory_sysbench_read / write | sysbench-memory-seq-1m-v1 | `sysbench memory --threads=1 --time=S --memory-block-size=1M --memory-total-size=1024T --memory-oper=read\|write --memory-access-mode=seq run` | MiB/s |
 | memory_tinymembench (extended only) | tinymembench-v1 | `tinymembench` (no options; internal repetition) | `standard memcpy` and `standard memset` bytes/s; single and dual random-read time **added beyond L1** for a 64 MiB buffer, normal pages |
 | disk_* | fio-q1-direct-v1 | `fio --name=ovb --filename=<scratch>/fio.dat --size=N --rw=R --bs=B --ioengine=sync --direct=1 --iodepth=1 --numjobs=1 --time_based=1 --runtime=S --group_reporting=1 --output-format=json --eta=never` | IOPS, bandwidth, completion latency p50/p95/p99 |
+| disk_randread_4k_qd32 | fio-libaio-q32-direct-v1 | as disk_* with `--rw=randread --bs=4k --ioengine=libaio --iodepth=32`: 32 reads in flight, Linux only (skipped elsewhere) | IOPS, bandwidth, completion latency |
 | disk_randrw_4k | fio-randrw-4k-70read-q1-v1 | as above with `--rw=randrw --rwmixread=70` | read_* and write_* |
 | disk_syncwrite_4k | fio-fsync-write-4k-q1-v1 | as above with `--rw=randwrite --bs=4k --fsync=1`: an fsync after every write | IOPS is write-plus-flush cycles per second; latency percentiles are the flush (fsync) time, from fio's `sync` block. The other disk tests use direct I/O but never flush, so a volume that is quick to accept writes and slow to make them durable looks fast there and slow here, and in SQLite and PostgreSQL commits |
 | network_tcp_{upload,download}_{ipv4,ipv6} | iperf3-tcp-single-stream-v1 | `iperf3 -c <target> -p <port> -t S -J -4\|-6 [-R]` | receiver bits/s; sender retransmits; mean RTT (Linux only) |
@@ -103,6 +106,17 @@ Replacing a server changes its operator tag in the method version, so old and ne
 
 ## Scoring and ranking
 
+Scoring version 2 added the one-entry-per-tracked-machine rule and the per-price ranking.
+
+* A machine uploaded with `--track-server` appears **once** in a ranking, represented by its newest uploaded result
+  among those that are published and match the test and filters. Newest, not best, so repeating a run until it gets
+  lucky does not help. Results uploaded without the flag cannot be grouped and each count. History is not grouped: it
+  describes what was published.
+* Rankings can be narrowed by vCPU count (exact) and RAM (a range in GiB). RAM is what the operating system reports,
+  rounded, so a plan sold as 8 GB may show 7 or 8: filter a range.
+* **Per price** (`per_price=USD`) divides one measured value by the monthly price the submitter typed, for results in
+  that currency only, and only where higher is better. Currencies are never converted. It is one measurement over a
+  claimed price, not a composite score, and the price is as easy to fake as the provider name.
 * **No composite score.** Weighting unlike measurements hides the trade-offs and invites gaming.
 * A leaderboard ranks one value of one metric, within one method version and one profile, by the median.
   Public-server network tests are the exception to the profile rule (see above).
@@ -114,8 +128,9 @@ Replacing a server changes its operator tag in the method version, so old and ne
 ## Known limitations
 
 * Provider, region, hardware and every number are claims. Nothing detects fabricated or repeated submissions.
-* A machine that publishes on a schedule appears once per run, in rankings and history alike. The client only allows
-  weekly or monthly scheduled publication, which the server does not enforce.
+* A machine that publishes on a schedule appears once per run in history, and in rankings too unless it uses
+  `--track-server`. The client only allows weekly or monthly scheduled publication, which the server does not enforce.
+* Plan names and prices are typed by the submitter and never checked.
 * The optional network lookup (`--detect-network`) runs on the submitter's machine, so it can be forged too. It names
   who announces the IP address, which need not be the company you buy the server from; a VPN or proxy changes it.
   Source: [RIPEstat](https://stat.ripe.net/), RIPE NCC, under its
@@ -125,7 +140,7 @@ Replacing a server changes its operator tag in the method version, so old and ne
   burstable plans, which can last much longer; a ratio near 100% does not prove a plan is unthrottled.
 * Ranking does not separate tool builds: OpenSSL releases, CPU features and zlib vs zlib-ng change results.
   The tool version is published next to each result.
-* fio files are small and queue depth is 1; hypervisor or controller caches can dominate. Not a durability or
+* fio files are small and every test but `disk_randread_4k_qd32` uses queue depth 1; hypervisor or controller caches can dominate. Not a durability or
   sustained-write test. Time-based writes add wear and can disturb production I/O.
 * Neither sysbench nor tinymembench is STREAM. Latency needs the `extended` profile; on CPUs whose last-level
   cache approaches or exceeds 64 MiB it does not reflect DRAM latency.

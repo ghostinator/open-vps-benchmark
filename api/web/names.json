@@ -28,6 +28,7 @@
   "memory_tinymembench": "tinymembench",
   "memory_page_touch": "Python page touch",
   "disk_randread_4k": "Random read, 4K",
+  "disk_randread_4k_qd32": "Random read, 4K, 32 at once",
   "disk_randwrite_4k": "Random write, 4K",
   "disk_randread_64k": "Random read, 64K",
   "disk_read_1m": "Sequential read, 1M",

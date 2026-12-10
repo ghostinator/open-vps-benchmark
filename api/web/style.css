@@ -46,6 +46,10 @@ section { margin-top: 3.25rem; }
 .steps { list-style: none; padding: 0; margin: 0; counter-reset: step; display: grid; gap: 1.5rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); }
 .steps li { counter-increment: step; border-top: 3px solid var(--ink); padding-top: .85rem; min-width: 0; }
 .steps h3::before { content: counter(step) '. '; }
+.headline { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 1rem; margin-block: 1.5rem; }
+.headline div { background: var(--sheet); border: 1px solid var(--rule); padding: .8rem 1rem; }
+.headline dt { color: var(--soft); font-size: .86rem; }
+.headline dd { margin: .25rem 0 0; font-weight: 750; font-stretch: 115%; font-size: 1.3rem; }
 .measures { margin: 0; }
 .measures div { display: grid; grid-template-columns: 9rem 1fr; gap: .25rem 1.5rem; padding-block: .9rem; border-top: 1px solid var(--rule); }
 .measures dt { font-weight: 750; font-stretch: 115%; font-size: 1.15rem; }
@@ -70,6 +74,7 @@ button.quiet { background: transparent; color: var(--water); }
 button.danger { background: transparent; color: var(--danger); border-color: var(--danger); }
 button:disabled { opacity: .6; cursor: progress; }
 .filters label:first-child { flex: 1 1 20rem; }
+.filters input.short { width: 7rem; }
 
 .scroll { overflow-x: auto; background: var(--sheet); border: 1px solid var(--rule); margin-block: 1rem; }
 table { border-collapse: collapse; width: 100%; font-size: .93rem; font-stretch: 94%; font-variant-numeric: tabular-nums; }

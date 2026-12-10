@@ -8,7 +8,7 @@ import contextlib, http.client, importlib, ipaddress, itertools, json, os, pathl
 import urllib.request, zlib
 
 # name -> (fio --rw, --bs)
-FIO_TESTS = {'disk_randread_4k': ('randread', '4k'), 'disk_randwrite_4k': ('randwrite', '4k'),
+FIO_TESTS = {'disk_randread_4k': ('randread', '4k'), 'disk_randread_4k_qd32': ('randread', '4k'), 'disk_randwrite_4k': ('randwrite', '4k'),
              'disk_randrw_4k': ('randrw', '4k'), 'disk_read_1m': ('read', '1m'), 'disk_write_1m': ('write', '1m'),
              'disk_randread_64k': ('randread', '64k'),
              'disk_syncwrite_4k': ('syncwrite', '4k')}  # random 4K writes with fsync after each one (--fsync=1)
@@ -729,9 +729,13 @@ def scratch_root(directory):
 
 def fio(directory, name, seconds, size_mib, repeats):
     rw, block = FIO_TESTS[name]
-    method = {'randrw': 'fio-randrw-4k-70read-q1-v1', 'syncwrite': 'fio-fsync-write-4k-q1-v1'}.get(rw, 'fio-q1-direct-v1')
+    deep = name.endswith('_qd32')  # 32 requests in flight; the rest send one at a time
+    method = 'fio-libaio-q32-direct-v1' if deep else \
+        {'randrw': 'fio-randrw-4k-70read-q1-v1', 'syncwrite': 'fio-fsync-write-4k-q1-v1'}.get(rw, 'fio-q1-direct-v1')
     if not directory:
         return skipped(method, 'disk_opt_in_required')
+    if deep and not sys.platform.startswith('linux'):  # the synchronous engine ignores queue depth
+        return skipped(method, 'libaio_needs_linux')
     root = scratch_root(directory)
     if shutil.disk_usage(root).free < max(1073741824, size_mib * 1048576 * 4):
         return skipped(method, 'insufficient_free_space')
@@ -739,7 +743,7 @@ def fio(directory, name, seconds, size_mib, repeats):
         return skipped(method, 'fio_not_installed')
     with tempfile.TemporaryDirectory(dir=root, prefix='.ovb-fio-') as tmp:
         cmd = ['fio', '--name=ovb', f'--filename={pathlib.Path(tmp) / "fio.dat"}', f'--size={size_mib}m', f'--rw={"randwrite" if rw == "syncwrite" else rw}',
-               f'--bs={block}', '--ioengine=sync', '--direct=1', '--iodepth=1', '--numjobs=1', '--time_based=1',
+               f'--bs={block}', f'--ioengine={"libaio" if deep else "sync"}', '--direct=1', f'--iodepth={32 if deep else 1}', '--numjobs=1', '--time_based=1',
                f'--runtime={seconds}', '--group_reporting=1', '--output-format=json', '--eta=never']
         if rw == 'randrw':
             cmd.append('--rwmixread=70')
